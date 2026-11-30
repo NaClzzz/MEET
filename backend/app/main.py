@@ -1,0 +1,41 @@
+from contextlib import asynccontextmanager
+
+from fastapi import Depends, FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.v1.router import api_router
+from app.core.config import settings
+from app.core.database import async_session_factory, engine, get_db
+from app.core.seed import seed_demo_users
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    """应用生命周期管理：启动时幂等写入演示账号，关闭时释放连接池"""
+    async with async_session_factory() as session:
+        await seed_demo_users(session)
+    yield
+    await engine.dispose()
+
+
+app = FastAPI(title=settings.app_name, lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.get("/health")
+async def health_check(db: AsyncSession = Depends(get_db)) -> dict[str, str]:
+    """检查服务与 PostgreSQL 数据库连通性"""
+    await db.execute(text("SELECT 1"))
+    return {"status": "ok", "database": "ok"}
+
+
+app.include_router(api_router, prefix="/api/v1")

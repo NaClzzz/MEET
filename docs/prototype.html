@@ -1,0 +1,614 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MEET</title>
+<style>
+:root{--bg:#fff;--mut:#f4f4f5;--bd:#e4e4e7;--tx:#18181b;--sub:#71717a;--pri:#18181b;--ok:#16a34a;--warn:#d97706;--err:#dc2626;--info:#2563eb}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{font:14px/1.5 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;color:var(--tx);background:var(--bg);display:flex;flex-direction:column;overflow:hidden}
+button{font:inherit;cursor:pointer;border:1px solid var(--bd);background:#fff;color:var(--tx);padding:4px 12px;border-radius:6px}
+button:hover{background:var(--mut)}
+button.pri{background:var(--pri);color:#fff;border-color:var(--pri)}
+button.pri:hover{opacity:.88}
+button.danger{color:var(--err)}
+button.sm{padding:1px 8px;font-size:12px}
+button:disabled{opacity:.4;cursor:not-allowed}
+input,textarea,select{font:inherit;color:inherit;border:1px solid var(--bd);border-radius:6px;padding:4px 8px;background:#fff;width:100%;outline:none}
+input:focus,textarea:focus{border-color:var(--tx)}
+textarea{resize:vertical}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--bd);vertical-align:middle}
+th{font-weight:500;color:var(--sub);font-size:12px}
+.top{height:52px;flex:none;display:flex;align-items:center;padding:0 16px;border-bottom:1px solid var(--bd);gap:24px}
+.brand{font-weight:700;letter-spacing:1px}
+.nav{display:flex;gap:4px;flex:1}
+.nav button{border:0;background:none;padding:6px 14px;color:var(--sub)}
+.nav button.on{background:var(--mut);color:var(--tx);font-weight:500}
+.view{flex:1;min-height:0;display:none}
+.view.on{display:flex}
+.side{width:272px;flex:none;border-right:1px solid var(--bd);display:flex;flex-direction:column;min-height:0}
+.side.s240{width:240px}
+.side-h{padding:12px;display:flex;gap:8px;border-bottom:1px solid var(--bd)}
+.side-b{flex:1;overflow:auto;padding:8px}
+.item{padding:8px 10px;border-radius:6px;cursor:pointer;display:flex;flex-direction:column;gap:2px}
+.item:hover{background:var(--mut)}
+.item.on{background:var(--mut);box-shadow:inset 2px 0 0 var(--tx)}
+.item .r{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.item small{color:var(--sub)}
+.main{flex:1;min-width:0;display:flex;flex-direction:column;min-height:0}
+.head{padding:14px 20px 0;border-bottom:1px solid var(--bd)}
+.head h2{font-size:18px}
+.head .meta{color:var(--sub);font-size:12px;margin:4px 0 10px;display:flex;flex-wrap:wrap;gap:4px 16px}
+.row{display:flex;align-items:center;gap:8px}
+.sp{flex:1}
+.tabs{display:flex;gap:4px;margin-top:8px}
+.tabs button{border:0;border-bottom:2px solid transparent;border-radius:0;padding:6px 14px;color:var(--sub);background:none}
+.tabs button.on{border-bottom-color:var(--tx);color:var(--tx);font-weight:500}
+.body{flex:1;overflow:auto;padding:16px 20px;min-height:0}
+.bar{display:flex;align-items:center;gap:8px;margin-bottom:12px}
+.pill{display:inline-block;padding:0 8px;border-radius:99px;font-size:12px;background:var(--mut);color:var(--sub);white-space:nowrap}
+.pill.ok{background:#dcfce7;color:var(--ok)}
+.pill.warn{background:#fef3c7;color:var(--warn)}
+.pill.err{background:#fee2e2;color:var(--err)}
+.pill.info{background:#dbeafe;color:var(--info)}
+.prog{width:96px;height:6px;background:var(--bd);border-radius:3px;overflow:hidden;display:inline-block;vertical-align:middle}
+.prog i{display:block;height:100%;background:var(--tx)}
+.seg{display:grid;grid-template-columns:56px 150px 1fr;gap:10px;padding:8px 10px;border-bottom:1px solid var(--bd);align-items:start}
+.seg .ts{color:var(--info);cursor:pointer;font-variant-numeric:tabular-nums;padding-top:5px}
+.seg .sp-in{display:flex;flex-direction:column;gap:4px}
+.chip{display:inline-block;border:1px dashed var(--bd);border-radius:99px;padding:0 8px;font-size:12px;color:var(--sub);cursor:pointer}
+.chip:hover{background:var(--mut)}
+.chip.cite{border-style:solid;color:var(--info);border-color:#bfdbfe;background:#eff6ff}
+.chip.tool{border-style:solid;cursor:default;font-family:ui-monospace,Consolas,monospace}
+.flash{animation:flash 1.8s}
+@keyframes flash{0%,60%{background:#fef9c3}100%{background:transparent}}
+.cols{display:flex;gap:20px;align-items:flex-start}
+.cols .l{flex:65;min-width:0}
+.cols .r{flex:35;min-width:0;position:sticky;top:0}
+.sec{margin-bottom:18px}
+.sec h4{font-size:12px;color:var(--sub);font-weight:500;margin-bottom:6px}
+.li{display:flex;gap:8px;align-items:flex-start;margin-bottom:6px}
+.card{border:1px solid var(--bd);border-radius:8px;padding:12px;margin-bottom:12px}
+.steps{display:flex;flex-direction:column;gap:6px}
+.step{display:flex;align-items:center;gap:8px;color:var(--sub)}
+.step b{width:18px;height:18px;border-radius:50%;border:1px solid var(--bd);display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:400}
+.step.done{color:var(--tx)}.step.done b{background:var(--tx);color:#fff;border-color:var(--tx)}
+.step.active{color:var(--tx);font-weight:500}.step.active b{border-color:var(--tx);animation:pulse 1s infinite}
+@keyframes pulse{50%{opacity:.3}}
+.empty{color:var(--sub);text-align:center;padding:48px 0}
+.lb{font-size:12px;color:var(--sub);display:block;margin-bottom:2px}
+.msgs{flex:1;overflow:auto;padding:16px 20px;display:flex;flex-direction:column;gap:14px;min-height:0}
+.msg{max-width:720px;display:flex;flex-direction:column;gap:6px}
+.msg.u{align-self:flex-end;background:var(--tx);color:#fff;padding:8px 12px;border-radius:10px}
+.msg.a .txt{white-space:pre-wrap}
+.msg .chips{display:flex;flex-wrap:wrap;gap:6px}
+.inbar{border-top:1px solid var(--bd);padding:12px 20px}
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:16px}
+.kpi{border:1px solid var(--bd);border-radius:8px;padding:12px}
+.kpi small{color:var(--sub)}
+.kpi div{font-size:22px;font-weight:600}
+.split{display:flex;gap:16px;align-items:flex-start}
+.split>.l{flex:60;min-width:0}
+.split>.r{flex:40;min-width:0}
+tr.sel td{background:var(--mut)}
+tr.clk{cursor:pointer}
+.nbar{height:6px;background:var(--info);border-radius:3px;min-width:2px}
+.mask{position:fixed;inset:0;background:rgba(0,0,0,.35);display:flex;align-items:center;justify-content:center;z-index:9}
+.modal{background:#fff;border-radius:10px;padding:20px;width:440px;display:flex;flex-direction:column;gap:10px}
+.modal label{font-size:12px;color:var(--sub);display:block;margin-bottom:2px}
+.toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:var(--tx);color:#fff;padding:8px 16px;border-radius:8px;z-index:10}
+</style>
+</head>
+<body>
+
+<header class="top">
+  <span class="brand">MEET</span>
+  <nav class="nav" id="nav"></nav>
+  <button id="acct" data-act="acct"></button>
+</header>
+
+<!-- 视图一：会议工作台 -->
+<section class="view" id="v-work">
+  <aside class="side">
+    <div class="side-h"><input id="q" placeholder="搜索会议"><button class="pri" data-act="m-new">+ 新建</button></div>
+    <div class="side-b" id="mList"></div>
+  </aside>
+  <div class="main" id="mDetail"></div>
+</section>
+
+<!-- 视图二：AI 助手 -->
+<section class="view" id="v-chat">
+  <aside class="side s240">
+    <div class="side-h"><button class="pri" style="width:100%" data-act="c-new">+ 新对话</button></div>
+    <div class="side-b" id="cSide"></div>
+  </aside>
+  <div class="main">
+    <div class="msgs" id="cMsgs"></div>
+    <div class="inbar">
+      <div class="bar" id="cQuick"></div>
+      <div class="row"><input id="cIn" placeholder="提问"><button class="pri" data-act="c-send">发送</button></div>
+    </div>
+  </div>
+</section>
+
+<!-- 视图三：运行观测 -->
+<section class="view" id="v-obs"><div class="main"><div class="body" id="obsBody"></div></div></section>
+
+<div id="modal"></div>
+
+<script>
+/* ============ 基础工具 ============ */
+const $ = s => document.querySelector(s);
+
+// 转义 HTML，避免用户输入破坏页面结构
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+// 秒数格式化为 mm:ss
+const fmt = t => String(Math.floor(t / 60)).padStart(2, '0') + ':' + String(t % 60).padStart(2, '0');
+
+// 当前时间 HH:mm
+const nowHM = () => new Date().toTimeString().slice(0, 5);
+
+// 底部轻提示
+function toast(msg) {
+  const el = document.createElement('div');
+  el.className = 'toast'; el.textContent = msg;
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 1800);
+}
+
+// 按路径（如 minutes.todos.0.owner）写入嵌套字段，用于输入框双向绑定
+function setPath(obj, path, val) {
+  const ks = path.split('.');
+  const last = ks.pop();
+  ks.reduce((o, k) => o[k], obj)[last] = val;
+}
+
+/* ============ 状态与种子数据 ============ */
+const USERS = ['林川', '陈默'];
+const MIN_LABEL = { none: '待生成', generating: '生成中', review: '待修订', revising: 'Agent 修订中', archived: '已归档' };
+const MIN_CLS = { none: '', generating: 'info', review: 'warn', revising: 'info', archived: 'ok' };
+const TASK_LABEL = { none: '未转写', queue: '排队中', running: '转写中', done: '已完成', failed: '失败', parsed: '已解析' };
+const TASK_CLS = { none: '', queue: 'info', running: 'info', done: 'ok', failed: 'err', parsed: 'ok' };
+const PIPE = ['资料汇聚', '结构化生成', 'Critic 自检', 'HITL 修订', '归档'];
+const LOG_TYPE = { minutes: '纪要生成', revise: 'Agent 修订', chat: '对话问答' };
+
+// 全局状态：所有视图只读写这一个对象
+const S = {
+  view: 'work', user: 0, selId: 2, tab: 1, transId: null, q: '', nextId: 10,
+  // 会议 Meeting：含资料、逐字稿分段、纪要
+  meetings: [
+    { id: 1, title: 'Q4 版本发布评审会', start: '2026-11-20T10:00', end: '2026-11-20T11:00', host: '林川', people: '陈默、周宁', agenda: '评审 Q4 发布节奏、风险与回滚预案',
+      materials: [
+        { id: 1, name: 'q4_review.mp3', kind: 'audio', size: '12.4 MB', uploader: '林川', status: 'done', progress: 100, retries: 0 },
+        { id: 2, name: 'q4_plan.pdf', kind: 'doc', size: '860 KB', uploader: '陈默', status: 'parsed', progress: 100, retries: 0 } ],
+      segments: [
+        { t: 5, speaker: '林川', suggest: '林川', text: '今天评审 Q4 版本的发布节奏，先看测试进度。' },
+        { t: 42, speaker: '陈默', suggest: '陈默', text: '核心回归已完成 92%，支付模块还有两个阻塞缺陷。' },
+        { t: 75, speaker: '林川', suggest: '林川', text: '支付缺陷必须在 12 月 3 日前修复，否则发布延期一周。' },
+        { t: 128, speaker: '周宁', suggest: '周宁', text: '灰度方案建议先放 5% 用户，观察 24 小时。' },
+        { t: 200, speaker: '陈默', suggest: '陈默', text: '回滚预案已准备，数据库迁移脚本需要再演练一次。' } ],
+      minutes: { status: 'archived', summary: 'Q4 版本整体进度可控，支付模块缺陷是发布的最大风险，需在 12 月 3 日前修复并采用 5% 灰度发布。',
+        conclusions: [{ text: '支付阻塞缺陷须在 12 月 3 日前修复，否则发布延期一周', t: 75 }, { text: '灰度先放 5% 用户并观察 24 小时', t: 128 }],
+        blocks: [{ title: '测试进度', text: '核心回归完成 92%，剩余两个支付阻塞缺陷。' }, { title: '发布与回滚', text: '灰度 5%，回滚预案就绪，数据库迁移脚本需再演练。' }],
+        todos: [{ item: '修复支付阻塞缺陷', owner: '陈默', due: '2026-12-03', done: false }, { item: '演练数据库迁移脚本', owner: '周宁', due: '2026-12-01', done: false }] },
+      step: 0, revLog: [] },
+    { id: 2, title: 'RAG 混合检索架构讨论', start: '2026-11-25T14:00', end: '2026-11-25T15:00', host: '林川', people: '周宁', agenda: '确定混合检索方案与降级策略',
+      materials: [
+        { id: 3, name: 'rag_talk.mp3', kind: 'audio', size: '9.1 MB', uploader: '林川', status: 'done', progress: 100, retries: 0 },
+        { id: 4, name: 'design_notes.md', kind: 'doc', size: '14 KB', uploader: '周宁', status: 'parsed', progress: 100, retries: 0 } ],
+      segments: [
+        { t: 8, speaker: '说话人1', suggest: '林川', text: '混合检索我倾向向量加全文，用 RRF 合并。' },
+        { t: 51, speaker: '说话人2', suggest: '周宁', text: 'Embedding 服务挂了的话要降级成纯全文检索。' },
+        { t: 93, speaker: '说话人1', suggest: '林川', text: '切分上，逐字稿按说话人时间窗聚合，文档按标题层级。' },
+        { t: 160, speaker: '说话人2', suggest: '周宁', text: '下周三前先出 Eval 脚本，十五道题对比召回率。' } ],
+      minutes: { status: 'review', summary: '确定采用 pgvector 向量 + 全文检索的 RRF 混合召回，Embedding 异常时降级为纯全文检索。',
+        conclusions: [{ text: '向量与全文检索用 RRF 合并', t: 8 }, { text: 'Embedding 异常时降级为纯全文检索', t: 51 }],
+        blocks: [{ title: '切分策略', text: '逐字稿按说话人时间窗聚合，文档按标题层级切分。' }],
+        todos: [{ item: '编写 Eval 评测脚本', owner: '周宁', due: '', done: false }, { item: '实现混合检索', owner: '', due: '2026-12-10', done: false }] },
+      step: 0, revLog: [] },
+    { id: 3, title: '前端原型与交互对齐', start: '2026-11-29T16:00', end: '2026-11-29T17:00', host: '陈默', people: '林川', agenda: '对齐三大视图的页面分布与流转',
+      materials: [
+        { id: 5, name: 'proto_sync.mp3', kind: 'audio', size: '6.3 MB', uploader: '陈默', status: 'none', progress: 0, retries: 0, failOnce: true } ],
+      segments: [], minutes: { status: 'none', summary: '', conclusions: [], blocks: [], todos: [] }, step: 0, revLog: [] } ],
+  // AI 助手：知识范围与对话
+  chat: { all: true, ids: [], cur: 1, convs: [ { id: 1, title: 'Q4 发布风险', msgs: [
+    { role: 'u', text: 'Q4 发布有哪些风险，谁负责？' },
+    { role: 'a', tools: [{ n: 'search_knowledge', ms: 312 }, { n: 'query_action_items', ms: 48 }],
+      text: '主要风险是支付模块的两个阻塞缺陷，若 12 月 3 日前未修复，发布将延期一周；负责人是陈默。另有数据库迁移脚本需再演练，负责人周宁。',
+      cites: [{ mid: 1, t: 42, label: 'Q4 版本发布评审会 · 00:42' }, { mid: 1, t: 75, label: 'Q4 版本发布评审会 · 01:15' }] } ] } ] },
+  // 运行观测记录 AgentRunLog：d 为距今天数
+  logs: [
+    { id: 1, d: 6, time: '09:12', type: 'minutes', meeting: 'Q4 版本发布评审会', ok: true, tokens: 5600, ms: 9400, ttft: null, nodes: [{ n: '资料汇聚', ms: 380, tok: 0 }, { n: '结构化生成', ms: 6900, tok: 4000 }, { n: 'Critic 自检', ms: 2120, tok: 1600 }] },
+    { id: 2, d: 5, time: '11:40', type: 'chat', meeting: '全部会议', ok: true, tokens: 1800, ms: 3100, ttft: 640, nodes: [{ n: '意图路由', ms: 420, tok: 200 }, { n: 'search_knowledge', ms: 310, tok: 0 }, { n: '生成回答', ms: 2370, tok: 1600 }] },
+    { id: 3, d: 4, time: '15:03', type: 'minutes', meeting: 'RAG 混合检索架构讨论', ok: false, tokens: 7200, ms: 14800, ttft: null, err: '自检未通过：待办缺少负责人（已重试 2 次）', nodes: [{ n: '资料汇聚', ms: 400, tok: 0 }, { n: '结构化生成', ms: 7000, tok: 4200 }, { n: 'Critic 自检', ms: 3900, tok: 1500, err: '待办缺少负责人，打回重写' }, { n: '结构化生成', ms: 3500, tok: 1500, err: '仍缺少负责人，达到重试上限' }] },
+    { id: 4, d: 3, time: '10:25', type: 'minutes', meeting: 'RAG 混合检索架构讨论', ok: true, tokens: 6100, ms: 10200, ttft: null, nodes: [{ n: '资料汇聚', ms: 410, tok: 0 }, { n: '结构化生成', ms: 7300, tok: 4400 }, { n: 'Critic 自检', ms: 2490, tok: 1700 }] },
+    { id: 5, d: 2, time: '16:48', type: 'revise', meeting: 'Q4 版本发布评审会', ok: true, tokens: 1500, ms: 3800, ttft: null, nodes: [{ n: '局部修订', ms: 3800, tok: 1500 }] },
+    { id: 6, d: 1, time: '09:55', type: 'chat', meeting: 'Q4 版本发布评审会', ok: true, tokens: 1500, ms: 2800, ttft: 580, nodes: [{ n: '意图路由', ms: 380, tok: 200 }, { n: 'query_action_items', ms: 50, tok: 0 }, { n: '生成回答', ms: 2370, tok: 1300 }] },
+    { id: 7, d: 1, time: '18:20', type: 'chat', meeting: '全部会议', ok: false, tokens: 300, ms: 8000, ttft: null, err: 'Embedding 服务超时，已降级失败', nodes: [{ n: '意图路由', ms: 400, tok: 300 }, { n: 'search_knowledge', ms: 7600, tok: 0, err: 'Embedding 超时' }] } ],
+  logNext: 8, obsF: 'all', obsSel: 7
+};
+
+// 当前登录用户名
+const me = () => USERS[S.user];
+// 当前选中的会议
+const cur = () => S.meetings.find(m => m.id === S.selId);
+// 已归档会议列表（AI 助手的知识范围）
+const archived = () => S.meetings.filter(m => m.minutes.status === 'archived');
+
+/* ============ 渲染：顶栏与视图切换 ============ */
+// 渲染顶栏导航与账号
+function renderTop() {
+  const items = [['work', '会议工作台'], ['chat', 'AI 助手'], ['obs', '运行观测']];
+  $('#nav').innerHTML = items.map(([k, n]) => `<button class="${S.view === k ? 'on' : ''}" data-act="view" data-v="${k}">${n}</button>`).join('');
+  $('#acct').textContent = me();
+  ['work', 'chat', 'obs'].forEach(k => $('#v-' + k).classList.toggle('on', S.view === k));
+}
+
+// 全量渲染
+function render() { renderTop(); renderList(); renderDetail(); renderChat(); renderObs(); }
+
+/* ============ 渲染：会议工作台 ============ */
+// 渲染左侧会议列表（支持搜索）
+function renderList() {
+  const list = S.meetings.filter(m => m.title.includes(S.q));
+  $('#mList').innerHTML = list.map(m => `
+    <div class="item ${m.id === S.selId ? 'on' : ''}" data-act="m-sel" data-id="${m.id}">
+      <div class="r"><b>${esc(m.title)}</b></div>
+      <div class="r"><small>${esc(m.start.slice(5, 10))} ${esc(m.start.slice(11))}</small><span class="pill ${MIN_CLS[m.minutes.status]}">${MIN_LABEL[m.minutes.status]}</span></div>
+    </div>`).join('') || '<div class="empty">无会议</div>';
+}
+
+// 渲染右侧会议详情（头部 + 三个流转 Tab）
+function renderDetail() {
+  const m = cur(), el = $('#mDetail');
+  if (!m) { el.innerHTML = '<div class="empty">选择或新建会议</div>'; return; }
+  const tabs = ['信息编辑', '文件管理', '转写任务', '会议纪要'];
+  el.innerHTML = `
+    <div class="head">
+      <div class="row"><h2>${esc(m.title)}</h2><span class="pill ${MIN_CLS[m.minutes.status]}">${MIN_LABEL[m.minutes.status]}</span><span class="sp"></span>
+        <button data-act="m-ask">问本场 ↗</button><button class="danger" data-act="m-del">删除</button></div>
+      <div class="meta"><span>${esc(m.start.replace('T', ' '))} ~ ${esc(m.end.slice(11))}</span><span>主持 ${esc(m.host)}</span><span>参会 ${esc(m.people)}</span><span>${esc(m.agenda)}</span></div>
+      <div class="tabs">${tabs.map((n, i) => `<button class="${S.tab === i + 1 ? 'on' : ''}" data-act="tab" data-t="${i + 1}">${n}</button>`).join('')}</div>
+    </div>
+    <div class="body">${[tabInfo, tabMaterials, tabTranscribe, tabMinutes][S.tab - 1](m)}</div>`;
+}
+
+// Tab1：会议信息编辑表单
+function tabInfo(m) {
+  return `<div style="max-width:560px;display:flex;flex-direction:column;gap:12px">
+    <div><label class="lb">主题</label><input id="i-title" value="${esc(m.title)}"></div>
+    <div class="row"><div style="flex:1"><label class="lb">开始</label><input id="i-start" type="datetime-local" value="${m.start}"></div><div style="flex:1"><label class="lb">结束</label><input id="i-end" type="datetime-local" value="${m.end}"></div></div>
+    <div class="row"><div style="flex:1"><label class="lb">主持人</label><input id="i-host" value="${esc(m.host)}"></div><div style="flex:1"><label class="lb">参会人</label><input id="i-people" value="${esc(m.people)}"></div></div>
+    <div><label class="lb">议程</label><textarea id="i-agenda" rows="4">${esc(m.agenda)}</textarea></div>
+    <div><button class="pri" data-act="info-save">保存修改</button></div></div>`;
+}
+
+// 保存信息编辑表单到当前会议
+function saveMeetingInfo(m) {
+  const g = k => $('#i-' + k).value.trim();
+  if (!g('title')) { toast('请填写主题'); return; }
+  Object.assign(m, { title: g('title'), start: g('start'), end: g('end'), host: g('host'), people: g('people'), agenda: g('agenda') });
+  toast('已保存'); renderList(); renderDetail();
+}
+
+// Tab2：资料管理（上传、列表、删除，音频可发起转写）
+function tabMaterials(m) {
+  const rows = m.materials.map(f => {
+    const st = f.kind === 'doc' ? 'parsed' : f.status;
+    let acts = '';
+    if (f.kind === 'audio') {
+      if (st === 'none') acts += `<button class="sm" data-act="f-trans" data-id="${f.id}">发起转写</button>`;
+      if (st !== 'none') acts += `<button class="sm" data-act="f-go">查看任务</button>`;
+    }
+    return `<tr><td>${esc(f.name)}</td><td><span class="pill">${f.kind === 'audio' ? '音频' : '文档'}</span></td><td>${f.size}</td><td>${esc(f.uploader)}</td>
+      <td class="row">${acts}<button class="sm danger" data-act="f-del" data-id="${f.id}">删除</button></td></tr>`;
+  }).join('');
+  return `<div class="bar"><button data-act="f-add" data-k="audio">+ 音频/视频</button><button data-act="f-add" data-k="doc">+ PDF/Word/MD</button></div>
+    ${m.materials.length ? `<table><thead><tr><th>文件名</th><th>类型</th><th>大小</th><th>上传人</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table>` : '<div class="empty">暂无资料</div>'}`;
+}
+
+// Tab3：转写任务表 + 逐字稿校对（说话人建议 + 可编辑文本）
+function tabTranscribe(m) {
+  const au = m.materials.filter(f => f.kind === 'audio');
+  const trows = au.map(f => {
+    const st = f.status;
+    const prog = st === 'running' || st === 'queue' ? `<span class="prog"><i style="width:${f.progress}%"></i></span> ${f.progress}%` : '';
+    const acts = st === 'none' ? `<button class="sm" data-act="f-trans" data-id="${f.id}">发起转写</button>` : st === 'failed' ? `<button class="sm" data-act="f-trans" data-id="${f.id}">重试</button>` : st === 'done' ? `<button class="sm" data-act="t-open" data-id="${f.id}">查看逐字稿</button>` : '';
+    return `<tr class="${st === 'done' ? 'clk' : ''}" ${st === 'done' ? `data-act="t-open" data-id="${f.id}"` : ''}><td>${esc(f.name)}</td><td><span class="pill ${TASK_CLS[st]}">${TASK_LABEL[st]}</span></td><td>${prog}</td><td>${f.retries}</td><td>${acts}</td></tr>`;
+  }).join('');
+  const tasks = au.length ? `<table><thead><tr><th>文件名</th><th>状态</th><th>进度</th><th>重试次数</th><th>操作</th></tr></thead><tbody>${trows}</tbody></table>` : '<div class="empty">暂无音视频，请先在「资料管理」上传</div>';
+  const open = au.find(f => f.id === S.transId);
+  if (!open) return tasks;
+  const rows = m.segments.map((s, i) => `
+    <div class="seg" id="seg-${m.id}-${s.t}">
+      <span class="ts" data-act="noop">${fmt(s.t)}</span>
+      <div class="sp-in"><input value="${esc(s.speaker)}" data-bind="segments.${i}.speaker">
+        ${s.speaker !== s.suggest ? `<span class="chip" data-act="seg-sug" data-i="${i}">AI 建议：${esc(s.suggest)}</span>` : ''}</div>
+      <textarea rows="2" data-bind="segments.${i}.text">${esc(s.text)}</textarea>
+    </div>`).join('');
+  return `<div class="bar"><button data-act="t-back">← 返回列表</button><span class="pill">${esc(open.name)}</span><span class="sp"></span>
+    <button data-act="seg-all">采纳全部 AI 建议</button><button class="pri" data-act="to-min">去生成纪要 →</button></div>${rows}`;
+}
+
+// Tab4：纪要内容 + 流水线 + Agent 修订
+function tabMinutes(m) {
+  const mi = m.minutes, st = mi.status, editing = !!m.editing;
+  const busy = st === 'generating' || st === 'revising';
+  const idx = st === 'none' ? -1 : st === 'generating' ? m.step : st === 'archived' ? 5 : 3;
+  const steps = PIPE.map((n, i) => `<div class="step ${i < idx ? 'done' : i === idx ? 'active' : ''}"><b>${i < idx ? '✓' : i + 1}</b>${n}</div>`).join('');
+  const bar = `<div class="bar"><span class="pill ${MIN_CLS[st]}">${MIN_LABEL[st]}</span><span class="sp"></span>
+    <button class="${st === 'none' ? 'pri' : ''}" data-act="gen" ${busy || st === 'archived' ? 'disabled' : ''}>${st === 'none' ? '生成纪要' : '重新生成'}</button>
+    ${editing ? '<button class="pri" data-act="edit-save">保存修改</button>' : `<button data-act="edit-on" ${st !== 'review' ? 'disabled' : ''}>人工编辑</button>`}
+    <button class="pri" data-act="archive" ${st !== 'review' || editing ? 'disabled' : ''}>归档入库</button></div>`;
+  const E = (path, v, tag) => editing ? (tag === 'ta' ? `<textarea rows="2" data-bind="${path}">${esc(v)}</textarea>` : `<input data-bind="${path}" value="${esc(v)}">`) : esc(v);
+  let content = '<div class="empty">尚未生成纪要</div>';
+  if (st !== 'none' && mi.summary) {
+    content = `
+      <div class="sec"><h4>主题摘要</h4>${E('minutes.summary', mi.summary, 'ta')}</div>
+      <div class="sec"><h4>核心结论</h4>${mi.conclusions.map((c, i) => `<div class="li"><span style="flex:1">${E('minutes.conclusions.' + i + '.text', c.text)}</span><span class="chip cite" data-act="cite" data-mid="${m.id}" data-t="${c.t}">${fmt(c.t)}</span></div>`).join('')}</div>
+      <div class="sec"><h4>分块纪要</h4>${mi.blocks.map((b, i) => `<div class="card"><b>${E('minutes.blocks.' + i + '.title', b.title)}</b><div style="margin-top:4px">${E('minutes.blocks.' + i + '.text', b.text, 'ta')}</div></div>`).join('')}</div>
+      <div class="sec"><h4>待办事项</h4><table><thead><tr><th>事项</th><th>负责人</th><th>截止时间</th><th>状态</th></tr></thead><tbody>
+        ${mi.todos.map((t, i) => `<tr><td>${E('minutes.todos.' + i + '.item', t.item)}</td><td>${E('minutes.todos.' + i + '.owner', t.owner) || '<span class="pill err">缺失</span>'}</td><td>${E('minutes.todos.' + i + '.due', t.due) || '<span class="pill err">缺失</span>'}</td><td><span class="pill">${t.done ? '完成' : '未完成'}</span></td></tr>`).join('')}</tbody></table></div>`;
+  }
+  const side = `
+    <div class="card"><div class="steps">${steps}</div></div>
+    <div class="card"><h4 style="font-size:12px;color:var(--sub);font-weight:500;margin-bottom:6px">Agent 局部修订</h4>
+      <textarea id="revIn" rows="2" ${st !== 'review' ? 'disabled' : ''}></textarea>
+      <div class="bar" style="margin:8px 0 0"><span class="chip" data-act="rev-q" data-q="补充风险项">补充风险项</span><span class="chip" data-act="rev-q" data-q="细化待办时间">细化待办时间</span><span class="sp"></span>
+        <button class="pri sm" data-act="revise" ${st !== 'review' ? 'disabled' : ''}>修订</button></div>
+      ${m.revLog.length ? `<div style="margin-top:10px;font-size:12px;color:var(--sub)">${m.revLog.map(l => `<div>${l.time} ${esc(l.text)}</div>`).join('')}</div>` : ''}</div>`;
+  return bar + `<div class="cols"><div class="l">${content}</div><div class="r">${side}</div></div>`;
+}
+
+/* ============ 渲染：AI 助手 ============ */
+// 渲染左侧知识范围与对话列表，以及消息区
+function renderChat() {
+  const c = S.chat, arc = archived();
+  $('#cSide').innerHTML = `
+    <label class="item" style="flex-direction:row;gap:8px"><input type="checkbox" style="width:auto" data-act="sc-all" ${c.all ? 'checked' : ''}> 全部已归档会议</label>
+    ${arc.map(m => `<label class="item" style="flex-direction:row;gap:8px;${c.all ? 'opacity:.4' : ''}"><input type="checkbox" style="width:auto" data-act="sc-one" data-id="${m.id}" ${c.all || c.ids.includes(m.id) ? 'checked' : ''} ${c.all ? 'disabled' : ''}> ${esc(m.title)}</label>`).join('') || '<div class="empty">暂无已归档会议</div>'}
+    <hr style="border:0;border-top:1px solid var(--bd);margin:8px 0">
+    ${c.convs.map(v => `<div class="item ${v.id === c.cur ? 'on' : ''}" data-act="c-sel" data-id="${v.id}">${esc(v.title)}</div>`).join('')}`;
+  const conv = c.convs.find(v => v.id === c.cur);
+  $('#cMsgs').innerHTML = conv.msgs.map(m => m.role === 'u' ? `<div class="msg u">${esc(m.text)}</div>` : `
+    <div class="msg a">
+      ${m.tools?.length ? `<div class="chips">${m.tools.map(t => `<span class="chip tool">${t.n} ${t.ms}ms</span>`).join('')}</div>` : ''}
+      <div class="txt">${esc(m.text)}</div>
+      ${m.cites?.length ? `<div class="chips">${m.cites.map(x => `<span class="chip cite" data-act="cite" data-mid="${x.mid}" data-t="${x.t}">${esc(x.label)}</span>`).join('')}</div>` : ''}
+    </div>`).join('');
+  $('#cQuick').innerHTML = ['查本周所有待办', 'Q4 发布核心风险', '总结架构检索方案'].map(q => `<span class="chip" data-act="c-quick" data-q="${q}">${q}</span>`).join('');
+  $('#cMsgs').scrollTop = 1e9;
+}
+
+/* ============ 渲染：运行观测 ============ */
+// 渲染 KPI、近 7 天趋势、日志表与节点 Trace
+function renderObs() {
+  const L = S.logs, n = L.length, ok = L.filter(l => l.ok).length;
+  const tok = L.reduce((a, l) => a + l.tokens, 0);
+  const avg = Math.round(L.reduce((a, l) => a + l.ms, 0) / n);
+  const tt = L.filter(l => l.ttft); const ttft = tt.length ? Math.round(tt.reduce((a, l) => a + l.ttft, 0) / tt.length) : 0;
+  const days = [6, 5, 4, 3, 2, 1, 0].map(d => L.filter(l => l.d === d).length);
+  const mx = Math.max(...days, 1);
+  const bars = days.map((v, i) => { const h = Math.round(v / mx * 60); return `<rect x="${i * 40 + 8}" y="${70 - h}" width="24" height="${h}" rx="3" fill="#18181b"/><text x="${i * 40 + 20}" y="84" font-size="10" text-anchor="middle" fill="#71717a">${i === 6 ? '今' : '-' + (6 - i)}</text><text x="${i * 40 + 20}" y="${66 - h}" font-size="10" text-anchor="middle" fill="#18181b">${v || ''}</text>`; }).join('');
+  const F = [['all', '全部'], ['minutes', '纪要生成'], ['revise', 'Agent 修订'], ['chat', '对话问答'], ['fail', '失败']];
+  const rows = L.filter(l => S.obsF === 'all' || (S.obsF === 'fail' ? !l.ok : l.type === S.obsF)).slice().reverse();
+  const sel = L.find(l => l.id === S.obsSel);
+  const mxn = sel ? Math.max(...sel.nodes.map(x => x.ms)) : 1;
+  $('#obsBody').innerHTML = `
+    <div class="kpis">
+      <div class="kpi"><small>总调用量</small><div>${n}</div></div>
+      <div class="kpi"><small>成功率</small><div>${Math.round(ok / n * 100)}%</div></div>
+      <div class="kpi"><small>累计 Token</small><div>${tok.toLocaleString()}</div></div>
+      <div class="kpi"><small>平均耗时 / TTFT</small><div>${(avg / 1000).toFixed(1)}s / ${ttft}ms</div></div>
+    </div>
+    <div class="card"><svg viewBox="0 0 280 90" style="width:100%;max-width:560px;height:110px">${bars}</svg></div>
+    <div class="bar">${F.map(([k, nm]) => `<button class="${S.obsF === k ? 'pri' : ''}" data-act="obs-f" data-k="${k}">${nm}</button>`).join('')}</div>
+    <div class="split"><div class="l"><table><thead><tr><th>时间</th><th>类型</th><th>会议</th><th>状态</th><th>Token</th><th>耗时 / TTFT</th></tr></thead><tbody>
+      ${rows.map(l => `<tr class="clk ${l.id === S.obsSel ? 'sel' : ''}" data-act="obs-sel" data-id="${l.id}"><td>${l.d ? '-' + l.d + 'd ' : ''}${l.time}</td><td>${LOG_TYPE[l.type]}</td><td>${esc(l.meeting)}</td><td><span class="pill ${l.ok ? 'ok' : 'err'}">${l.ok ? '成功' : '失败'}</span></td><td>${l.tokens}</td><td>${(l.ms / 1000).toFixed(1)}s${l.ttft ? ' / ' + l.ttft + 'ms' : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="empty">无记录</td></tr>'}</tbody></table></div>
+      <div class="r">${sel ? `<div class="card"><b>${LOG_TYPE[sel.type]} · ${esc(sel.meeting)}</b>
+        ${sel.nodes.map(x => `<div style="margin-top:10px"><div class="row"><span style="flex:1">${esc(x.n)}</span><small style="color:var(--sub)">${x.ms}ms · ${x.tok} tok</small></div><div class="nbar" style="width:${Math.max(2, x.ms / mxn * 100)}%;${x.err ? 'background:var(--err)' : ''}"></div>${x.err ? `<small style="color:var(--err)">${esc(x.err)}</small>` : ''}</div>`).join('')}
+        ${sel.err ? `<div class="pill err" style="margin-top:12px">${esc(sel.err)}</div>` : ''}</div>` : '<div class="empty">选择一条记录查看 Trace</div>'}</div></div>`;
+}
+
+/* ============ 业务动作 ============ */
+// 追加一条运行观测记录并选中
+function addLog(o) {
+  const l = Object.assign({ id: S.logNext++, d: 0, time: nowHM(), ok: true, ttft: null }, o);
+  l.tokens = l.nodes.reduce((a, x) => a + x.tok, 0); l.ms = l.nodes.reduce((a, x) => a + x.ms, 0);
+  S.logs.push(l); S.obsSel = l.id;
+}
+
+// 生成 [min, max] 区间随机整数，模拟耗时波动
+const rnd = (a, b) => Math.floor(a + Math.random() * (b - a));
+
+// 打开新建/编辑会议弹窗
+function openMeetingModal(m) {
+  const v = m || { title: '', start: '2026-12-01T10:00', end: '2026-12-01T11:00', host: me(), people: '', agenda: '' };
+  $('#modal').innerHTML = `<div class="mask"><div class="modal">
+    <b>${m ? '编辑会议' : '新建会议'}</b>
+    <div><label>主题</label><input id="f-title" value="${esc(v.title)}"></div>
+    <div class="row"><div style="flex:1"><label>开始</label><input id="f-start" type="datetime-local" value="${v.start}"></div><div style="flex:1"><label>结束</label><input id="f-end" type="datetime-local" value="${v.end}"></div></div>
+    <div class="row"><div style="flex:1"><label>主持人</label><input id="f-host" value="${esc(v.host)}"></div><div style="flex:1"><label>参会人</label><input id="f-people" value="${esc(v.people)}"></div></div>
+    <div><label>议程</label><textarea id="f-agenda" rows="3">${esc(v.agenda)}</textarea></div>
+    <div class="row"><span class="sp"></span><button data-act="modal-close">取消</button><button class="pri" data-act="modal-save" data-id="${m ? m.id : ''}">保存</button></div></div></div>`;
+}
+
+// 保存弹窗中的会议表单（新建或修改）
+function saveMeeting(id) {
+  const g = k => $('#f-' + k).value.trim();
+  if (!g('title')) { toast('请填写主题'); return; }
+  const d = { title: g('title'), start: g('start'), end: g('end'), host: g('host'), people: g('people'), agenda: g('agenda') };
+  if (id) Object.assign(S.meetings.find(m => m.id == id), d);
+  else {
+    const m = Object.assign({ id: S.nextId++, materials: [], segments: [], minutes: { status: 'none', summary: '', conclusions: [], blocks: [], todos: [] }, step: 0, revLog: [] }, d);
+    S.meetings.unshift(m); S.selId = m.id; S.tab = 2; S.transId = null;
+  }
+  $('#modal').innerHTML = ''; render();
+}
+
+// 模拟上传资料：音视频待转写，文档直接解析
+function addMaterial(kind) {
+  const m = cur(), n = m.materials.length + 1;
+  m.materials.push(kind === 'audio'
+    ? { id: Date.now(), name: `录音_${n}.mp3`, kind, size: '8.0 MB', uploader: me(), status: 'none', progress: 0, retries: 0 }
+    : { id: Date.now(), name: `资料_${n}.pdf`, kind, size: '420 KB', uploader: me(), status: 'parsed', progress: 100, retries: 0 });
+  renderDetail();
+}
+
+// 模拟转写任务：排队 → 转写中 → 完成/失败，完成后填充逐字稿
+function transcribe(fid) {
+  const m = cur(), f = m.materials.find(x => x.id == fid);
+  S.tab = 3; S.transId = null;  f.status = 'queue'; f.progress = 0; renderDetail();
+  const timer = setInterval(() => {
+    f.status = 'running'; f.progress = Math.min(100, f.progress + 20);
+    if (f.progress >= 100) {
+      clearInterval(timer);
+      if (f.failOnce) { f.failOnce = false; f.status = 'failed'; f.retries++; f.progress = 0; toast('转写失败，可重试'); }
+      else {
+        f.status = 'done';
+        if (!m.segments.length) m.segments = [
+          { t: 6, speaker: '说话人1', suggest: m.host, text: '我们先过一遍三个一级页面的分布。' },
+          { t: 38, speaker: '说话人2', suggest: m.people.split('、')[0] || '参会人', text: '会议工作台用左右分栏，右侧按流转顺序分四个 Tab。' },
+          { t: 85, speaker: '说话人1', suggest: m.host, text: '纪要页要能点引文跳回逐字稿，下周五前完成原型评审。' } ];
+      }
+    }
+    if (S.selId === m.id) renderDetail();
+  }, 300);
+}
+
+// 生成纪要：逐节点推进流水线，结束后进入待修订并记录运行日志
+function generate(m) {
+  if (!m.segments.length) { toast('请先完成转写'); return; }
+  m.minutes.status = 'generating'; m.step = 0; m.editing = false; renderList(); renderDetail();
+  const tick = () => {
+    m.step++;
+    if (m.step < 3) { renderDetail(); setTimeout(tick, 700); return; }
+    const s = m.segments;
+    m.minutes = { status: 'review', summary: `${m.title}：围绕「${m.agenda}」展开讨论，形成以下结论与待办。`,
+      conclusions: s.slice(0, 3).map(x => ({ text: x.text, t: x.t })),
+      blocks: [{ title: '讨论要点', text: s.map(x => x.text).join(' ') }],
+      todos: [{ item: '跟进会议结论落地', owner: m.host, due: '', done: false }] };
+    addLog({ type: 'minutes', meeting: m.title, nodes: [{ n: '资料汇聚', ms: rnd(300, 500), tok: 0 }, { n: '结构化生成', ms: rnd(5000, 8000), tok: rnd(3500, 4500) }, { n: 'Critic 自检', ms: rnd(1500, 2800), tok: rnd(1200, 1800) }] });
+    render();
+  };
+  setTimeout(tick, 700);
+}
+
+// Agent 局部修订：暂存为修订中，完成后追加内容并记录日志
+function revise(m, text) {
+  if (!text) { toast('请输入修订指令'); return; }
+  m.minutes.status = 'revising'; renderList(); renderDetail();
+  setTimeout(() => {
+    const mi = m.minutes;
+    if (text.includes('风险')) mi.blocks.push({ title: '风险项', text: '时间节点紧、跨模块依赖多，需提前预留缓冲并指定风险负责人。' });
+    else if (text.includes('待办') || text.includes('时间')) mi.todos.forEach(t => { if (!t.due) t.due = '2026-12-06'; if (!t.owner) t.owner = m.host; });
+    else mi.blocks.push({ title: '修订补充', text });
+    mi.status = 'review'; m.revLog.push({ time: nowHM(), text });
+    addLog({ type: 'revise', meeting: m.title, nodes: [{ n: '局部修订', ms: rnd(2500, 4500), tok: rnd(1200, 1800) }] });
+    render();
+  }, 1200);
+}
+
+// 跳转到某会议逐字稿的指定时间片段并高亮
+function gotoSeg(mid, t) {
+  S.view = 'work'; S.selId = +mid; S.tab = 3;
+  const au = S.meetings.find(x => x.id === +mid).materials.filter(f => f.kind === 'audio');
+  S.transId = (au.find(f => f.status === 'done') || au[0] || {}).id ?? null; render();
+  const m = cur(); const seg = m.segments.filter(x => x.t <= +t).pop() || m.segments[0];
+  const el = seg && $(`#seg-${m.id}-${seg.t}`);
+  if (el) { el.scrollIntoView({ block: 'center' }); el.classList.add('flash'); }
+}
+
+// 模拟 AI 对话：按范围选取已归档会议内容，展示工具调用、流式回答与引用
+function sendChat(text) {
+  text = text.trim(); if (!text) return;
+  const c = S.chat, conv = c.convs.find(v => v.id === c.cur);
+  conv.msgs.push({ role: 'u', text });
+  if (conv.title === '新对话') conv.title = text.slice(0, 12);
+  const scope = archived().filter(m => c.all || c.ids.includes(m.id));
+  const a = { role: 'a', tools: [], text: '', cites: [] }; conv.msgs.push(a); renderChat();
+  let full = '', nodes = [];
+  if (!scope.length) full = '当前范围内没有已归档会议，请先在会议工作台归档纪要。';
+  else if (text.includes('待办')) {
+    a.tools.push({ n: 'query_action_items', ms: rnd(30, 90) });
+    const todos = scope.flatMap(m => m.minutes.todos.map(t => `· ${t.item}｜${t.owner || '未指定'}｜${t.due || '无截止'}（${m.title}）`));
+    full = '符合范围的待办如下：\n' + todos.join('\n');
+  } else {
+    a.tools.push({ n: 'search_knowledge', ms: rnd(200, 400) });
+    const hits = scope.flatMap(m => m.segments.map(s => ({ m, s, sc: [...text].filter(ch => s.text.includes(ch)).length }))).sort((x, y) => y.sc - x.sc).slice(0, 2);
+    if (text.includes('总结')) a.tools.push({ n: 'get_meeting_minutes', ms: rnd(40, 100) });
+    full = hits.map(h => `《${h.m.title}》${fmt(h.s.t)}：${h.s.text}`).join('\n');
+    a.cites = hits.map(h => ({ mid: h.m.id, t: h.s.t, label: `${h.m.title} · ${fmt(h.s.t)}` }));
+  }
+  nodes = [{ n: '意图路由', ms: rnd(300, 500), tok: 200 }, ...a.tools.map(t => ({ n: t.n, ms: t.ms, tok: 0 })), { n: '生成回答', ms: rnd(1500, 2800), tok: rnd(900, 1600) }];
+  const shown = a.cites; a.cites = [];
+  let i = 0;
+  const timer = setInterval(() => {
+    i += 3; a.text = full.slice(0, i);
+    if (i >= full.length) { clearInterval(timer); a.cites = shown; addLog({ type: 'chat', meeting: scope.length === 1 ? scope[0].title : '全部会议', ttft: rnd(450, 800), nodes }); renderObs(); }
+    renderChat();
+  }, 30);
+}
+
+/* ============ 事件分发（事件委托） ============ */
+// 所有 data-act 点击统一在此分发
+document.addEventListener('click', e => {
+  const el = e.target.closest('[data-act]'); if (!el) return;
+  const a = el.dataset.act, d = el.dataset, m = S.meetings.find(x => x.id === S.selId);
+  if (el.tagName === 'INPUT' && el.type === 'checkbox') return;
+  switch (a) {
+    case 'view': S.view = d.v; render(); break;
+    case 'acct': S.user = 1 - S.user; renderTop(); break;
+    case 'm-sel': S.selId = +d.id; S.tab = 2; S.transId = null; renderList(); renderDetail(); break;
+    case 't-open': S.transId = +d.id; renderDetail(); break;
+    case 't-back': S.transId = null; renderDetail(); break;
+    case 'm-new': openMeetingModal(); break;
+    case 'info-save': saveMeetingInfo(m); break;
+    case 'm-del': if (confirm('删除该会议？')) { S.meetings = S.meetings.filter(x => x.id !== m.id); S.selId = S.meetings[0]?.id; render(); } break;
+    case 'm-ask': S.chat.all = false; S.chat.ids = m.minutes.status === 'archived' ? [m.id] : []; if (m.minutes.status !== 'archived') toast('该会议尚未归档'); S.view = 'chat'; render(); break;
+    case 'modal-close': $('#modal').innerHTML = ''; break;
+    case 'modal-save': saveMeeting(d.id); break;
+    case 'tab': S.tab = +d.t; S.transId = null; renderDetail(); break;
+    case 'f-add': addMaterial(d.k); break;
+    case 'f-del': m.materials = m.materials.filter(x => x.id != d.id); renderDetail(); break;
+    case 'f-trans': transcribe(d.id); break;
+    case 'f-go': S.tab = 3; S.transId = null; renderDetail(); break;
+    case 'seg-sug': m.segments[+d.i].speaker = m.segments[+d.i].suggest; renderDetail(); break;
+    case 'seg-all': m.segments.forEach(s => s.speaker = s.suggest); renderDetail(); break;
+    case 'to-min': S.tab = 4; renderDetail(); break;
+    case 'gen': generate(m); break;
+    case 'edit-on': m.editing = true; renderDetail(); break;
+    case 'edit-save': m.editing = false; renderDetail(); break;
+    case 'archive': m.minutes.status = 'archived'; toast('已归档并写入知识库'); render(); break;
+    case 'rev-q': $('#revIn').value = d.q; break;
+    case 'revise': revise(m, $('#revIn').value.trim()); break;
+    case 'cite': gotoSeg(d.mid, d.t); break;
+    case 'c-new': { const id = Date.now(); S.chat.convs.unshift({ id, title: '新对话', msgs: [] }); S.chat.cur = id; renderChat(); break; }
+    case 'c-sel': S.chat.cur = +d.id; renderChat(); break;
+    case 'c-quick': $('#cIn').value = d.q; sendChat(d.q); $('#cIn').value = ''; break;
+    case 'c-send': sendChat($('#cIn').value); $('#cIn').value = ''; break;
+    case 'obs-f': S.obsF = d.k; renderObs(); break;
+    case 'obs-sel': S.obsSel = +d.id; renderObs(); break;
+  }
+});
+
+// 知识范围复选框变更
+document.addEventListener('change', e => {
+  const el = e.target, a = el.dataset.act;
+  if (a === 'sc-all') { S.chat.all = el.checked; renderChat(); }
+  else if (a === 'sc-one') { const id = +el.dataset.id, ids = S.chat.ids; S.chat.ids = el.checked ? [...ids, id] : ids.filter(x => x !== id); renderChat(); }
+  else if (el.dataset.bind) { setPath(cur(), el.dataset.bind, el.value); if (el.dataset.bind.startsWith('segments') && el.dataset.bind.endsWith('speaker')) renderDetail(); }
+});
+
+// 搜索框与回车发送
+$('#q').addEventListener('input', e => { S.q = e.target.value; renderList(); });
+$('#cIn').addEventListener('keydown', e => { if (e.key === 'Enter') { sendChat(e.target.value); e.target.value = ''; } });
+
+render();
+</script>
+</body>
+</html>
