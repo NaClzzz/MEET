@@ -10,14 +10,16 @@ from app.api.v1.router import api_router
 from app.core.config import settings
 from app.core.database import async_session_factory, engine, get_db
 from app.core.seed import seed_demo_users
+from app.services.transcription_service import recover_interrupted_tasks
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    """应用生命周期管理：启动时初始化存储目录与演示账号，关闭时释放连接池"""
+    """应用生命周期管理：启动时初始化存储目录、演示账号与中断任务恢复，关闭时释放连接池"""
     Path(settings.storage_local_dir).mkdir(parents=True, exist_ok=True)
     async with async_session_factory() as session:
         await seed_demo_users(session)
+        await recover_interrupted_tasks(session)
     yield
     await engine.dispose()
 

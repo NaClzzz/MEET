@@ -6,6 +6,9 @@ from pydantic import BaseModel, ConfigDict
 # 资料类型枚举
 MaterialType = Literal["audio", "video", "markdown"]
 
+# 资料关联的转写任务状态枚举
+MaterialTranscriptionStatus = Literal["none", "queued", "running", "completed", "failed"]
+
 
 class MaterialItem(BaseModel):
     """会议资料列表与详情响应体"""
@@ -20,6 +23,9 @@ class MaterialItem(BaseModel):
     file_size: int
     uploaded_by: int
     uploader_name: str
+    transcription_status: MaterialTranscriptionStatus = "none"
+    transcription_task_id: int | None = None
+    segment_count: int = 0
     created_at: datetime
 
 

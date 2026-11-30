@@ -1,5 +1,6 @@
 import { Plus, Trash2 } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { useSearchParams } from 'react-router'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -14,6 +15,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { MaterialsTab } from '@/features/meetings/MaterialsTab'
 import { MeetingCreateDialog } from '@/features/meetings/MeetingCreateDialog'
 import { MeetingInfoTab } from '@/features/meetings/MeetingInfoTab'
+import { TranscriptionsTab } from '@/features/meetings/TranscriptionsTab'
 import {
   useDeleteMeetingMutation,
   useMeetingDetailQuery,
@@ -23,28 +25,85 @@ import { formatMeetingRange } from '@/features/meetings/utils'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/authStore'
 
-/** 会议工作台详情 Tab 列表 */
-const MEETING_TABS = ['信息编辑', '资料管理', '转写任务', '会议纪要'] as const
+/** 会议工作台详情 Tab 配置 */
+const MEETING_TABS = [
+  { key: 'info', label: '信息编辑' },
+  { key: 'materials', label: '资料管理' },
+  { key: 'transcriptions', label: '转写任务' },
+  { key: 'minutes', label: '会议纪要' },
+] as const
 
-/** 会议工作台 Tab 类型 */
-type MeetingTab = (typeof MEETING_TABS)[number]
+/** 会议工作台 Tab URL Key 类型 */
+type MeetingTabKey = (typeof MEETING_TABS)[number]['key']
+
+/** 解析 URL 中的 meetingId 参数，仅接受正整数 */
+function parseMeetingId(raw: string | null): number | null {
+  if (!raw || !/^\d+$/.test(raw)) return null
+  const num = Number(raw)
+  return Number.isSafeInteger(num) && num > 0 ? num : null
+}
+
+/** 解析 URL 中的 tab 参数，非法值回落到 info */
+function parseMeetingTab(raw: string | null): MeetingTabKey {
+  return MEETING_TABS.some((item) => item.key === raw) ? (raw as MeetingTabKey) : 'info'
+}
 
 /** 会议工作台主内容（按用户 ID 挂载以在切换账号时重置局部状态） */
 function MeetingsWorkbench() {
+  const [searchParams, setSearchParams] = useSearchParams()
   const [searchText, setSearchText] = useState('')
-  const [selectedMeetingId, setSelectedMeetingId] = useState<number | null>(null)
-  const [activeTab, setActiveTab] = useState<MeetingTab>('信息编辑')
   const [createOpen, setCreateOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
+
+  const urlMeetingId = parseMeetingId(searchParams.get('meetingId'))
+  const activeTab = parseMeetingTab(searchParams.get('tab'))
 
   const meetingsQuery = useMeetingsQuery(searchText)
   const meetings = meetingsQuery.data ?? []
   const deleteMutation = useDeleteMeetingMutation()
 
-  const resolvedMeetingId =
-    selectedMeetingId !== null && meetings.some((m) => m.id === selectedMeetingId)
-      ? selectedMeetingId
+  const resolvedMeetingId = meetingsQuery.isLoading
+    ? urlMeetingId
+    : urlMeetingId !== null && meetings.some((m) => m.id === urlMeetingId)
+      ? urlMeetingId
       : (meetings[0]?.id ?? null)
+
+  /** 统一更新 URL 中的 meetingId 与 tab 查询参数 */
+  const updateUrlState = (
+    next: { meetingId?: number | null; tab?: MeetingTabKey },
+    replace = false,
+  ) => {
+    const params = new URLSearchParams(searchParams)
+    if (next.meetingId !== undefined) {
+      if (next.meetingId !== null) {
+        params.set('meetingId', String(next.meetingId))
+      } else {
+        params.delete('meetingId')
+      }
+    }
+    if (next.tab !== undefined) {
+      params.set('tab', next.tab)
+    }
+    setSearchParams(params, { replace })
+  }
+
+  useEffect(() => {
+    if (!meetingsQuery.isSuccess) return
+    const expectedMeetingId = resolvedMeetingId !== null ? String(resolvedMeetingId) : null
+    const currentMeetingParam = searchParams.get('meetingId')
+    const currentTabParam = searchParams.get('tab')
+    if (currentMeetingParam === expectedMeetingId && currentTabParam === activeTab) {
+      return
+    }
+    const next = new URLSearchParams(searchParams)
+    if (expectedMeetingId !== null) {
+      next.set('meetingId', expectedMeetingId)
+    } else {
+      next.delete('meetingId')
+    }
+    next.set('tab', activeTab)
+    setSearchParams(next, { replace: true })
+  }, [meetingsQuery.isSuccess, resolvedMeetingId, activeTab, searchParams, setSearchParams])
 
   const detailQuery = useMeetingDetailQuery(resolvedMeetingId)
   const activeMeeting = detailQuery.data ?? meetings.find((m) => m.id === resolvedMeetingId) ?? null
@@ -54,7 +113,7 @@ function MeetingsWorkbench() {
     if (!activeMeeting) return
     await deleteMutation.mutateAsync(activeMeeting.id)
     setDeleteOpen(false)
-    setSelectedMeetingId(null)
+    updateUrlState({ meetingId: null, tab: activeTab }, true)
   }
 
   return (
@@ -85,7 +144,7 @@ function MeetingsWorkbench() {
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => setSelectedMeetingId(item.id)}
+                    onClick={() => updateUrlState({ meetingId: item.id, tab: activeTab })}
                     className={cn(
                       'flex w-full cursor-pointer flex-col gap-1 rounded-md px-3 py-2 text-left transition-colors',
                       isSelected ? 'bg-accent text-accent-foreground' : 'hover:bg-muted/60',
@@ -111,7 +170,9 @@ function MeetingsWorkbench() {
       {activeMeeting ? (
         <Tabs
           value={activeTab}
-          onValueChange={(value) => setActiveTab(value as MeetingTab)}
+          onValueChange={(value) =>
+            updateUrlState({ meetingId: resolvedMeetingId, tab: value as MeetingTabKey })
+          }
           className="flex min-w-0 flex-1 flex-col gap-0"
         >
           <div className="border-b px-5 pt-3.5">
@@ -140,30 +201,32 @@ function MeetingsWorkbench() {
 
             <TabsList variant="line" className="mt-2 h-9 px-0">
               {MEETING_TABS.map((tab) => (
-                <TabsTrigger key={tab} value={tab} className="cursor-pointer px-3">
-                  {tab}
+                <TabsTrigger key={tab.key} value={tab.key} className="cursor-pointer px-3">
+                  {tab.label}
                 </TabsTrigger>
               ))}
             </TabsList>
           </div>
 
-          <TabsContent value="信息编辑" className="min-h-0 flex-1 overflow-y-auto p-6">
+          <TabsContent value="info" className="min-h-0 flex-1 overflow-y-auto p-6">
             <MeetingInfoTab key={activeMeeting.id} meeting={activeMeeting} />
           </TabsContent>
 
-          <TabsContent value="资料管理" className="min-h-0 flex-1 overflow-y-auto p-6">
-            <MaterialsTab meetingId={activeMeeting.id} />
+          <TabsContent value="materials" className="min-h-0 flex-1 overflow-y-auto p-6">
+            <MaterialsTab
+              meetingId={activeMeeting.id}
+              onOpenTranscriptions={() =>
+                updateUrlState({ meetingId: activeMeeting.id, tab: 'transcriptions' })
+              }
+            />
+          </TabsContent>
+
+          <TabsContent value="transcriptions" className="min-h-0 flex-1 overflow-y-auto p-6">
+            <TranscriptionsTab key={activeMeeting.id} meetingId={activeMeeting.id} />
           </TabsContent>
 
           <TabsContent
-            value="转写任务"
-            className="flex flex-1 items-center justify-center p-6 text-sm text-muted-foreground"
-          >
-            转写任务将在下一阶段接入
-          </TabsContent>
-
-          <TabsContent
-            value="会议纪要"
+            value="minutes"
             className="flex flex-1 items-center justify-center p-6 text-sm text-muted-foreground"
           >
             会议纪要将在下一阶段接入
@@ -179,8 +242,7 @@ function MeetingsWorkbench() {
         open={createOpen}
         onOpenChange={setCreateOpen}
         onCreated={(newId) => {
-          setSelectedMeetingId(newId)
-          setActiveTab('资料管理')
+          updateUrlState({ meetingId: newId, tab: 'materials' })
         }}
       />
 

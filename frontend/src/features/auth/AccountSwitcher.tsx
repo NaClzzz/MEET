@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { LogOut, RefreshCw } from 'lucide-react'
-import { useNavigate } from 'react-router'
+import { useLocation, useNavigate } from 'react-router'
 import { Button } from '@/components/ui/button'
 import { useDemoSwitchMutation, useDemoUsersQuery } from '@/features/auth/api'
 import { useAuthStore } from '@/stores/authStore'
@@ -8,6 +8,7 @@ import { useAuthStore } from '@/stores/authStore'
 /** 顶栏演示账号快速切换与退出控件 */
 export function AccountSwitcher() {
   const navigate = useNavigate()
+  const location = useLocation()
   const queryClient = useQueryClient()
   const user = useAuthStore((s) => s.user)
   const clearAuth = useAuthStore((s) => s.clearAuth)
@@ -20,6 +21,9 @@ export function AccountSwitcher() {
     if (list.length === 0) return
     const next = list.find((item) => item.username !== user?.username) ?? list[0]
     await demoSwitchMutation.mutateAsync(next.username)
+    if (location.pathname === '/meetings') {
+      void navigate('/meetings', { replace: true })
+    }
   }
 
   /** 退出登录并返回登录页 */

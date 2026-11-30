@@ -28,6 +28,10 @@ class Settings(BaseSettings):
     max_media_upload_bytes: int = 200 * 1024 * 1024
     max_markdown_upload_bytes: int = 10 * 1024 * 1024
     material_token_expire_minutes: int = 10
+    asr_provider: str = "dashscope"
+    dashscope_api_key: str = ""
+    dashscope_asr_model: str = "fun-asr-flash-2026-06-15"
+    dashscope_base_url: str = "https://dashscope.aliyuncs.com"
     cors_origins: Annotated[list[str], NoDecode] = [
         "http://localhost:5173",
         "http://127.0.0.1:5173",

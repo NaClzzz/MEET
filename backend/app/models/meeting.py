@@ -8,6 +8,8 @@ from app.core.database import Base
 
 if TYPE_CHECKING:
     from app.models.material import Material
+    from app.models.material_segment import MaterialSegment
+    from app.models.transcription_task import TranscriptionTask
 
 
 class Meeting(Base):
@@ -42,6 +44,14 @@ class Meeting(Base):
     )
 
     materials: Mapped[list["Material"]] = relationship(
+        back_populates="meeting",
+        cascade="all, delete-orphan",
+    )
+    transcription_tasks: Mapped[list["TranscriptionTask"]] = relationship(
+        back_populates="meeting",
+        cascade="all, delete-orphan",
+    )
+    segments: Mapped[list["MaterialSegment"]] = relationship(
         back_populates="meeting",
         cascade="all, delete-orphan",
     )

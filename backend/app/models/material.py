@@ -7,7 +7,9 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.database import Base
 
 if TYPE_CHECKING:
+    from app.models.material_segment import MaterialSegment
     from app.models.meeting import Meeting
+    from app.models.transcription_task import TranscriptionTask
     from app.models.user import User
 
 
@@ -40,3 +42,12 @@ class Material(Base):
 
     meeting: Mapped["Meeting"] = relationship(back_populates="materials")
     uploader: Mapped["User"] = relationship()
+    transcription_task: Mapped["TranscriptionTask | None"] = relationship(
+        back_populates="material",
+        uselist=False,
+        cascade="all, delete-orphan",
+    )
+    segments: Mapped[list["MaterialSegment"]] = relationship(
+        back_populates="material",
+        cascade="all, delete-orphan",
+    )

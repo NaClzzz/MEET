@@ -3,16 +3,24 @@ from pathlib import Path
 from typing import cast
 
 from fastapi import HTTPException, UploadFile, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.security import create_material_access_token, verify_material_access_token
 from app.models.material import Material
+from app.models.material_segment import MaterialSegment
 from app.models.meeting import Meeting
+from app.models.transcription_task import TranscriptionTask
 from app.models.user import User
 from app.providers.storage import FileTooLargeError, StoragePathError, StorageProvider
-from app.schemas.material import MaterialAccessTokenResponse, MaterialItem, MaterialType
+from app.rag.markdown_parser import parse_markdown_segments
+from app.schemas.material import (
+    MaterialAccessTokenResponse,
+    MaterialItem,
+    MaterialTranscriptionStatus,
+    MaterialType,
+)
 from app.services.meeting_service import get_owned_meeting
 
 # 支持的音视频与 Markdown 扩展名白名单
@@ -61,8 +69,14 @@ def _resolve_mime_type(ext: str, content_type: str | None) -> str:
     return guessed or FALLBACK_MIME_TYPES.get(ext, "application/octet-stream")
 
 
-def _to_material_item(material: Material, uploader_name: str) -> MaterialItem:
-    """将 ORM 资料模型与上传人展示名组装为响应 DTO"""
+def _to_material_item(
+    material: Material,
+    uploader_name: str,
+    transcription_status: MaterialTranscriptionStatus = "none",
+    transcription_task_id: int | None = None,
+    segment_count: int = 0,
+) -> MaterialItem:
+    """将 ORM 资料模型与上传人展示名、转写状态及片段数组装为响应 DTO"""
     return MaterialItem(
         id=material.id,
         meeting_id=material.meeting_id,
@@ -72,6 +86,9 @@ def _to_material_item(material: Material, uploader_name: str) -> MaterialItem:
         file_size=material.file_size,
         uploaded_by=material.uploaded_by,
         uploader_name=uploader_name,
+        transcription_status=transcription_status,
+        transcription_task_id=transcription_task_id,
+        segment_count=segment_count,
         created_at=material.created_at,
     )
 
@@ -81,16 +98,42 @@ async def list_materials(
     meeting_id: int,
     user_id: int,
 ) -> list[MaterialItem]:
-    """查询指定会议下按上传时间倒序排列的资料列表"""
+    """查询指定会议下按上传时间倒序排列的资料列表（含转写状态与片段数）"""
     await get_owned_meeting(db, meeting_id, user_id)
+    seg_count_subq = (
+        select(
+            MaterialSegment.material_id.label("material_id"),
+            func.count(MaterialSegment.id).label("segment_count"),
+        )
+        .where(MaterialSegment.meeting_id == meeting_id)
+        .group_by(MaterialSegment.material_id)
+        .subquery()
+    )
     stmt = (
-        select(Material, User.display_name)
+        select(
+            Material,
+            User.display_name,
+            TranscriptionTask.status,
+            TranscriptionTask.id,
+            func.coalesce(seg_count_subq.c.segment_count, 0),
+        )
         .join(User, Material.uploaded_by == User.id)
+        .outerjoin(TranscriptionTask, TranscriptionTask.material_id == Material.id)
+        .outerjoin(seg_count_subq, seg_count_subq.c.material_id == Material.id)
         .where(Material.meeting_id == meeting_id)
         .order_by(Material.created_at.desc(), Material.id.desc())
     )
     rows = (await db.execute(stmt)).all()
-    return [_to_material_item(material, display_name) for material, display_name in rows]
+    return [
+        _to_material_item(
+            material=material,
+            uploader_name=display_name,
+            transcription_status=cast(MaterialTranscriptionStatus, task_status or "none"),
+            transcription_task_id=task_id,
+            segment_count=int(segment_count),
+        )
+        for material, display_name, task_status, task_id, segment_count in rows
+    ]
 
 
 async def upload_material(
@@ -138,7 +181,28 @@ async def upload_material(
         storage_key=stored.storage_key,
     )
     db.add(material)
+    segment_count = 0
     try:
+        await db.flush()
+        if material_type == "markdown":
+            local_path = storage.resolve_local_path(stored.storage_key)
+            markdown_text = local_path.read_text(encoding="utf-8", errors="replace")
+            parsed_segments = parse_markdown_segments(markdown_text)
+            for idx, seg in enumerate(parsed_segments):
+                db.add(
+                    MaterialSegment(
+                        meeting_id=meeting_id,
+                        material_id=material.id,
+                        seq=idx,
+                        source_type="markdown",
+                        speaker=None,
+                        start_ms=None,
+                        end_ms=None,
+                        heading=seg.heading,
+                        text=seg.text,
+                    )
+                )
+            segment_count = len(parsed_segments)
         await db.commit()
         await db.refresh(material)
     except Exception:
@@ -146,7 +210,7 @@ async def upload_material(
         storage.delete(stored.storage_key)
         raise
 
-    return _to_material_item(material, user.display_name)
+    return _to_material_item(material, user.display_name, segment_count=segment_count)
 
 
 async def delete_material(
