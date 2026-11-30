@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query'
 import { LogOut, RefreshCw } from 'lucide-react'
 import { useNavigate } from 'react-router'
 import { Button } from '@/components/ui/button'
@@ -7,6 +8,7 @@ import { useAuthStore } from '@/stores/authStore'
 /** 顶栏演示账号快速切换与退出控件 */
 export function AccountSwitcher() {
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const user = useAuthStore((s) => s.user)
   const clearAuth = useAuthStore((s) => s.clearAuth)
   const demoUsersQuery = useDemoUsersQuery()
@@ -22,6 +24,7 @@ export function AccountSwitcher() {
 
   /** 退出登录并返回登录页 */
   const handleLogout = () => {
+    queryClient.clear()
     clearAuth()
     void navigate('/login', { replace: true })
   }

@@ -1,10 +1,10 @@
-# Spec Delta
+# meeting-management Specification
 
 ## Purpose
 
 为已登录用户提供按账号隔离的会议全生命周期管理能力，支持创建、检索、编辑与删除本人名下的会议，并确保切换账号或退出登录时前端状态不发生跨账号残留。
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: 会议创建与时间合法性校验
 系统 SHALL 允许已认证用户提供非空会议主题创建会议，起止时间、主持人、参会人与议程为可选字段；当同时提供开始时间与结束时间时，系统 MUST 校验结束时间不早于开始时间，并将会议创建者绑定为当前登录用户。

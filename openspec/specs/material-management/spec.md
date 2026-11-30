@@ -1,10 +1,10 @@
-# Spec Delta
+# material-management Specification
 
 ## Purpose
 
 为会议工作台提供按用户隔离的会议资料管理能力，支持音视频与 Markdown 资料的流式上传校验、可插拔本地落盘、列表查询、基于短效票据鉴权的受保护在线查看与下载以及删除清理。
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: 可插拔文件存储与本地落盘安全
 系统 SHALL 通过统一的文件存储抽象执行资料的保存、读取与删除，默认在可配置本地目录中流式分块落盘，并为每份资料生成包含会议标识与随机唯一标识的存储键，避免路径穿越与重名覆盖。

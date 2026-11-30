@@ -1,54 +1,218 @@
-import { Plus } from 'lucide-react'
+import { Plus, Trash2 } from 'lucide-react'
+import { useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { MaterialsTab } from '@/features/meetings/MaterialsTab'
+import { MeetingCreateDialog } from '@/features/meetings/MeetingCreateDialog'
+import { MeetingInfoTab } from '@/features/meetings/MeetingInfoTab'
+import {
+  useDeleteMeetingMutation,
+  useMeetingDetailQuery,
+  useMeetingsQuery,
+} from '@/features/meetings/api'
+import { formatMeetingRange } from '@/features/meetings/utils'
+import { cn } from '@/lib/utils'
+import { useAuthStore } from '@/stores/authStore'
 
 /** 会议工作台详情 Tab 列表 */
 const MEETING_TABS = ['信息编辑', '资料管理', '转写任务', '会议纪要'] as const
 
-/** 会议工作台一级视图骨架（左侧列表 + 右侧四 Tab） */
-export function MeetingsPage() {
+/** 会议工作台 Tab 类型 */
+type MeetingTab = (typeof MEETING_TABS)[number]
+
+/** 会议工作台主内容（按用户 ID 挂载以在切换账号时重置局部状态） */
+function MeetingsWorkbench() {
+  const [searchText, setSearchText] = useState('')
+  const [selectedMeetingId, setSelectedMeetingId] = useState<number | null>(null)
+  const [activeTab, setActiveTab] = useState<MeetingTab>('信息编辑')
+  const [createOpen, setCreateOpen] = useState(false)
+  const [deleteOpen, setDeleteOpen] = useState(false)
+
+  const meetingsQuery = useMeetingsQuery(searchText)
+  const meetings = meetingsQuery.data ?? []
+  const deleteMutation = useDeleteMeetingMutation()
+
+  const resolvedMeetingId =
+    selectedMeetingId !== null && meetings.some((m) => m.id === selectedMeetingId)
+      ? selectedMeetingId
+      : (meetings[0]?.id ?? null)
+
+  const detailQuery = useMeetingDetailQuery(resolvedMeetingId)
+  const activeMeeting = detailQuery.data ?? meetings.find((m) => m.id === resolvedMeetingId) ?? null
+
+  /** 确认删除当前会议 */
+  const handleConfirmDelete = async () => {
+    if (!activeMeeting) return
+    await deleteMutation.mutateAsync(activeMeeting.id)
+    setDeleteOpen(false)
+    setSelectedMeetingId(null)
+  }
+
   return (
     <div className="flex min-h-0 flex-1">
       <aside className="flex w-[272px] shrink-0 flex-col border-r">
         <div className="flex gap-2 border-b p-3">
-          <Input placeholder="搜索会议" />
-          <Button size="sm" disabled>
+          <Input
+            value={searchText}
+            onChange={(e) => setSearchText(e.target.value)}
+            placeholder="搜索会议"
+          />
+          <Button size="sm" onClick={() => setCreateOpen(true)}>
             <Plus className="h-3.5 w-3.5" />
             新建
           </Button>
         </div>
-        <div className="flex flex-1 items-center justify-center p-4 text-sm text-muted-foreground">
-          暂无会议
+
+        <div className="flex-1 overflow-y-auto p-2">
+          {meetingsQuery.isLoading ? (
+            <div className="py-10 text-center text-sm text-muted-foreground">正在加载...</div>
+          ) : meetings.length === 0 ? (
+            <div className="py-10 text-center text-sm text-muted-foreground">暂无会议</div>
+          ) : (
+            <div className="flex flex-col gap-1">
+              {meetings.map((item) => {
+                const isSelected = item.id === resolvedMeetingId
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setSelectedMeetingId(item.id)}
+                    className={cn(
+                      'flex w-full cursor-pointer flex-col gap-1 rounded-md px-3 py-2 text-left transition-colors',
+                      isSelected ? 'bg-accent text-accent-foreground' : 'hover:bg-muted/60',
+                    )}
+                  >
+                    <span className="truncate text-sm font-medium">{item.title}</span>
+                    <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                      <span className="truncate">
+                        {formatMeetingRange(item.start_time, item.end_time)}
+                      </span>
+                      <Badge variant="secondary" className="shrink-0">
+                        {item.material_count} 资料
+                      </Badge>
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
+          )}
         </div>
       </aside>
 
-      <Tabs defaultValue="信息编辑" className="flex min-w-0 flex-1 flex-col gap-0">
-        <div className="border-b px-5 pt-3.5">
-          <div className="flex items-center gap-2">
-            <h2 className="text-base font-semibold">未选择会议</h2>
-            <Badge variant="secondary">阶段 0</Badge>
-          </div>
-          <TabsList variant="line" className="mt-2 h-9 px-0">
-            {MEETING_TABS.map((tab) => (
-              <TabsTrigger key={tab} value={tab} className="cursor-pointer px-3">
-                {tab}
-              </TabsTrigger>
-            ))}
-          </TabsList>
-        </div>
+      {activeMeeting ? (
+        <Tabs
+          value={activeTab}
+          onValueChange={(value) => setActiveTab(value as MeetingTab)}
+          className="flex min-w-0 flex-1 flex-col gap-0"
+        >
+          <div className="border-b px-5 pt-3.5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex min-w-0 items-center gap-2">
+                <h2 className="truncate text-base font-semibold">{activeMeeting.title}</h2>
+                <Badge variant="secondary">{activeMeeting.material_count} 份资料</Badge>
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="shrink-0 text-destructive hover:text-destructive"
+                onClick={() => setDeleteOpen(true)}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                删除
+              </Button>
+            </div>
 
-        {MEETING_TABS.map((tab) => (
+            <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+              <span>{formatMeetingRange(activeMeeting.start_time, activeMeeting.end_time)}</span>
+              {activeMeeting.host && <span>主持：{activeMeeting.host}</span>}
+              {activeMeeting.participants && <span>参会：{activeMeeting.participants}</span>}
+            </div>
+
+            <TabsList variant="line" className="mt-2 h-9 px-0">
+              {MEETING_TABS.map((tab) => (
+                <TabsTrigger key={tab} value={tab} className="cursor-pointer px-3">
+                  {tab}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </div>
+
+          <TabsContent value="信息编辑" className="min-h-0 flex-1 overflow-y-auto p-6">
+            <MeetingInfoTab key={activeMeeting.id} meeting={activeMeeting} />
+          </TabsContent>
+
+          <TabsContent value="资料管理" className="min-h-0 flex-1 overflow-y-auto p-6">
+            <MaterialsTab meetingId={activeMeeting.id} />
+          </TabsContent>
+
           <TabsContent
-            key={tab}
-            value={tab}
+            value="转写任务"
             className="flex flex-1 items-center justify-center p-6 text-sm text-muted-foreground"
           >
-            {tab}
+            转写任务将在下一阶段接入
           </TabsContent>
-        ))}
-      </Tabs>
+
+          <TabsContent
+            value="会议纪要"
+            className="flex flex-1 items-center justify-center p-6 text-sm text-muted-foreground"
+          >
+            会议纪要将在下一阶段接入
+          </TabsContent>
+        </Tabs>
+      ) : (
+        <div className="flex flex-1 items-center justify-center p-6 text-sm text-muted-foreground">
+          选择或新建会议
+        </div>
+      )}
+
+      <MeetingCreateDialog
+        open={createOpen}
+        onOpenChange={setCreateOpen}
+        onCreated={(newId) => {
+          setSelectedMeetingId(newId)
+          setActiveTab('资料管理')
+        }}
+      />
+
+      <Dialog open={deleteOpen} onOpenChange={setDeleteOpen}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>删除会议</DialogTitle>
+          </DialogHeader>
+          <p className="text-sm text-muted-foreground">
+            确认删除「{activeMeeting?.title}」及其全部关联资料？删除后不可恢复。
+          </p>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setDeleteOpen(false)}>
+              取消
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={deleteMutation.isPending}
+              onClick={handleConfirmDelete}
+            >
+              {deleteMutation.isPending ? '删除中...' : '确认删除'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   )
+}
+
+/** 会议工作台一级视图（左侧会议列表 + 右侧四 Tab） */
+export function MeetingsPage() {
+  const userId = useAuthStore((s) => s.user?.id ?? 'anon')
+  return <MeetingsWorkbench key={userId} />
 }

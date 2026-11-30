@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { http } from '@/lib/http'
 import { useAuthStore } from '@/stores/authStore'
 import type { DemoUser, LoginFormValues, TokenResponse, User } from '@/types/auth'
@@ -43,18 +43,26 @@ export function useCurrentUserQuery(enabled: boolean) {
 
 /** 登录变更 Hook */
 export function useLoginMutation() {
+  const queryClient = useQueryClient()
   const setAuth = useAuthStore((s) => s.setAuth)
   return useMutation({
     mutationFn: loginWithPassword,
-    onSuccess: (data) => setAuth(data.access_token, data.user),
+    onSuccess: (data) => {
+      queryClient.clear()
+      setAuth(data.access_token, data.user)
+    },
   })
 }
 
 /** 演示账号切换 Hook */
 export function useDemoSwitchMutation() {
+  const queryClient = useQueryClient()
   const setAuth = useAuthStore((s) => s.setAuth)
   return useMutation({
     mutationFn: switchDemoAccount,
-    onSuccess: (data) => setAuth(data.access_token, data.user),
+    onSuccess: (data) => {
+      queryClient.clear()
+      setAuth(data.access_token, data.user)
+    },
   })
 }

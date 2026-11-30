@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -13,7 +14,8 @@ from app.core.seed import seed_demo_users
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    """应用生命周期管理：启动时幂等写入演示账号，关闭时释放连接池"""
+    """应用生命周期管理：启动时初始化存储目录与演示账号，关闭时释放连接池"""
+    Path(settings.storage_local_dir).mkdir(parents=True, exist_ok=True)
     async with async_session_factory() as session:
         await seed_demo_users(session)
     yield

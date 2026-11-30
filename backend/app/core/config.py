@@ -24,6 +24,10 @@ class Settings(BaseSettings):
     jwt_secret_key: str = "meet-dev-secret-change-in-production"
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 1440
+    storage_local_dir: str = str(Path(__file__).resolve().parents[2] / "storage")
+    max_media_upload_bytes: int = 200 * 1024 * 1024
+    max_markdown_upload_bytes: int = 10 * 1024 * 1024
+    material_token_expire_minutes: int = 10
     cors_origins: Annotated[list[str], NoDecode] = [
         "http://localhost:5173",
         "http://127.0.0.1:5173",

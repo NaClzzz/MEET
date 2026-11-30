@@ -18,6 +18,9 @@ password_hasher = PasswordHash.recommended()
 # HTTP Bearer 令牌提取器
 bearer_scheme = HTTPBearer(auto_error=False)
 
+# 资料访问短效票据类型标识
+MATERIAL_ACCESS_TOKEN_TYPE = "material_access"
+
 
 def hash_password(plain_password: str) -> str:
     """对明文密码进行 Argon2 哈希"""
@@ -72,6 +75,12 @@ async def get_current_user(
         )
 
     payload = decode_access_token(credentials.credentials)
+    if payload.get("typ") == MATERIAL_ACCESS_TOKEN_TYPE:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="资源访问票据不可用于业务接口认证",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     username = payload.get("sub")
     if not isinstance(username, str) or not username:
         raise HTTPException(
@@ -89,3 +98,41 @@ async def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
     return user
+
+
+def create_material_access_token(
+    user_id: int,
+    material_id: int,
+    expires_minutes: int | None = None,
+) -> tuple[str, int]:
+    """签发仅绑定用户与单份资料的短效访问票据，返回 (token, expires_in_seconds)"""
+    minutes = expires_minutes if expires_minutes is not None else settings.material_token_expire_minutes
+    now = datetime.now(timezone.utc)
+    expire = now + timedelta(minutes=minutes)
+    payload: dict[str, Any] = {
+        "typ": MATERIAL_ACCESS_TOKEN_TYPE,
+        "uid": user_id,
+        "mid": material_id,
+        "iat": int(now.timestamp()),
+        "exp": int(expire.timestamp()),
+    }
+    token = jwt.encode(payload, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
+    return token, max(0, int((expire - now).total_seconds()))
+
+
+def verify_material_access_token(token: str, expected_material_id: int) -> int:
+    """校验短效资料访问票据并返回归属用户 ID"""
+    payload = decode_access_token(token)
+    if payload.get("typ") != MATERIAL_ACCESS_TOKEN_TYPE:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="无效的资料访问票据类型",
+        )
+    mid = payload.get("mid")
+    uid = payload.get("uid")
+    if mid != expected_material_id or not isinstance(uid, int):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="资料访问票据作用域不匹配",
+        )
+    return uid
