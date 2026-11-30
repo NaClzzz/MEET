@@ -1,17 +1,14 @@
-import { useState } from 'react'
 import { Plus } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { cn } from '@/lib/utils'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
 /** 会议工作台详情 Tab 列表 */
 const MEETING_TABS = ['信息编辑', '资料管理', '转写任务', '会议纪要'] as const
 
 /** 会议工作台一级视图骨架（左侧列表 + 右侧四 Tab） */
 export function MeetingsPage() {
-  const [activeTab, setActiveTab] = useState<(typeof MEETING_TABS)[number]>('信息编辑')
-
   return (
     <div className="flex min-h-0 flex-1">
       <aside className="flex w-[272px] shrink-0 flex-col border-r">
@@ -27,35 +24,31 @@ export function MeetingsPage() {
         </div>
       </aside>
 
-      <section className="flex min-w-0 flex-1 flex-col">
+      <Tabs defaultValue="信息编辑" className="flex min-w-0 flex-1 flex-col gap-0">
         <div className="border-b px-5 pt-3.5">
           <div className="flex items-center gap-2">
             <h2 className="text-base font-semibold">未选择会议</h2>
             <Badge variant="secondary">阶段 0</Badge>
           </div>
-          <div className="mt-3 flex gap-1">
+          <TabsList variant="line" className="mt-2 h-9 px-0">
             {MEETING_TABS.map((tab) => (
-              <button
-                key={tab}
-                type="button"
-                onClick={() => setActiveTab(tab)}
-                className={cn(
-                  'cursor-pointer border-b-2 px-3.5 py-1.5 text-sm transition-colors',
-                  activeTab === tab
-                    ? 'border-foreground font-medium text-foreground'
-                    : 'border-transparent text-muted-foreground hover:text-foreground',
-                )}
-              >
+              <TabsTrigger key={tab} value={tab} className="cursor-pointer px-3">
                 {tab}
-              </button>
+              </TabsTrigger>
             ))}
-          </div>
+          </TabsList>
         </div>
 
-        <div className="flex flex-1 items-center justify-center p-6 text-sm text-muted-foreground">
-          {activeTab}
-        </div>
-      </section>
+        {MEETING_TABS.map((tab) => (
+          <TabsContent
+            key={tab}
+            value={tab}
+            className="flex flex-1 items-center justify-center p-6 text-sm text-muted-foreground"
+          >
+            {tab}
+          </TabsContent>
+        ))}
+      </Tabs>
     </div>
   )
 }

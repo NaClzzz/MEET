@@ -33,6 +33,14 @@ export default defineConfig({
         specifier: 'vite-plus/oxlint-plugin',
       },
     ],
+    overrides: [
+      {
+        files: ['src/components/ui/**'],
+        rules: {
+          'react/only-export-components': 'off',
+        },
+      },
+    ],
   },
   resolve: {
     alias: {

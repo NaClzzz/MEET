@@ -1,0 +1,8 @@
+schema: spec-driven
+
+context: |
+  所有 OpenSpec 产物使用中文编写。
+
+rules:
+  proposal:
+    - 必须明确列出“不做范围（Out of Scope）”，防止需求膨胀。
