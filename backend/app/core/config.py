@@ -37,6 +37,15 @@ class Settings(BaseSettings):
         "http://127.0.0.1:5173",
     ]
 
+    @field_validator("storage_local_dir", mode="after")
+    @classmethod
+    def resolve_storage_local_dir(cls, value: str) -> str:
+        """将相对本地存储路径统一按仓库根目录解析为绝对路径"""
+        path = Path(value)
+        if not path.is_absolute():
+            path = ROOT_ENV_PATH.parent / path
+        return str(path.resolve())
+
     @field_validator("cors_origins", mode="before")
     @classmethod
     def parse_cors_origins(cls, value: str | list[str]) -> list[str]:

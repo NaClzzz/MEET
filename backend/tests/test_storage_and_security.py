@@ -5,6 +5,7 @@ import pytest
 from fastapi import HTTPException, UploadFile
 from httpx import ASGITransport, AsyncClient
 
+from app.core.config import ROOT_ENV_PATH, Settings
 from app.core.security import create_material_access_token, verify_material_access_token
 from app.main import app
 from app.providers.storage import FileTooLargeError, LocalStorageProvider, StoragePathError
@@ -75,3 +76,19 @@ async def test_material_access_token_scope_and_isolation() -> None:
             headers={"Authorization": f"Bearer {token}"},
         )
     assert res.status_code == 401
+
+
+def test_storage_local_dir_resolves_relative_to_repo_root(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """验证相对 STORAGE_LOCAL_DIR 无论从何目录启动均按仓库根目录解析，绝对路径保持不变"""
+    monkeypatch.chdir(ROOT_ENV_PATH.parent / "backend")
+    rel_settings = Settings(storage_local_dir="backend/storage")
+    assert rel_settings.storage_local_dir == str(
+        (ROOT_ENV_PATH.parent / "backend" / "storage").resolve()
+    )
+
+    abs_target = (tmp_path / "custom_storage").resolve()
+    abs_settings = Settings(storage_local_dir=str(abs_target))
+    assert abs_settings.storage_local_dir == str(abs_target)
