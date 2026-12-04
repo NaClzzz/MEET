@@ -199,6 +199,11 @@ async def _update_task_progress(
         await db.commit()
 
 
+def _format_task_error(exc: Exception) -> str:
+    """格式化后台任务异常信息，空文本异常回退为异常类名"""
+    return str(exc).strip() or type(exc).__name__
+
+
 async def _mark_task_failed(task_id: int, error_message: str) -> None:
     """在独立异步会话中将转写任务置为失败状态并记录截断错误原因"""
     truncated = (error_message or "转写失败")[:1000]
@@ -254,16 +259,14 @@ async def run_transcription_task(
         async def on_progress(progress: int, ext_id: str | None) -> None:
             await _update_task_progress(task_id, progress, ext_id)
 
-        duration_ms: int | None = None
         if asr_provider.requires_media_preprocess:
-            async with prepare_mono_audio(local_path) as (mono_path, probed_ms):
-                duration_ms = probed_ms
+            async with prepare_mono_audio(local_path) as mono_path:
                 await _update_task_progress(task_id, 25, None)
                 result = await asr_provider.transcribe(mono_path, on_progress=on_progress)
         else:
             result = await asr_provider.transcribe(local_path, on_progress=on_progress)
 
-        final_duration_ms = duration_ms or result.duration_ms
+        final_duration_ms = result.duration_ms
 
         async with async_session_factory() as db:
             # 写回前再次确认任务与资料仍存在，避免用户中途删除导致外键报错
@@ -306,7 +309,7 @@ async def run_transcription_task(
             await db.commit()
     except Exception as exc:
         logger.exception("后台转写任务执行失败 (task_id=%s)", task_id)
-        await _mark_task_failed(task_id, str(exc))
+        await _mark_task_failed(task_id, _format_task_error(exc))
 
 
 async def recover_interrupted_tasks(db: AsyncSession) -> int:

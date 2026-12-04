@@ -207,10 +207,10 @@ MEET/
 
 **只做这些（坚决做减法）**：
 
-1. **会议与资料管理**：会议增删改查；支持上传 **音视频** 与 **Markdown**。
-2. **最简转写与解析**：直接用 **FastAPI `BackgroundTasks`** 调用 `ffmpeg` 抽音轨 + 云端 ASR API 与 Markdown 解析，状态写数据库，前端用 TanStack Query 轮询展示进度（**先不上 ARQ、不做说话人 AI 建议**）。
-3. **最简版纪要生成**：LangGraph 先只写一个 `generate` 节点，用 **Structured Outputs** 输出固定 JSON（主题摘要、核心结论、分块纪要、待办事项）；前端支持基础编辑 + **一键归档**（简单切分后写入 `pgvector` 和待办表）。
-4. **最简版 AI 对话**：基于 `pgvector` 基础向量检索，用 FastAPI SSE 实现流式回答（支持按会议筛选）。
+- [x] **会议与资料管理**：会议增删改查；支持上传 **音视频** 与 **Markdown**。
+- [x] **最简转写与解析**：直接用 **FastAPI `BackgroundTasks`** 调用 `ffmpeg` 抽音轨 + 云端 ASR API 与 Markdown 解析，状态写数据库，前端用 TanStack Query 轮询展示进度（**先不上 ARQ、不做说话人 AI 建议**）。
+- [ ] **最简版纪要生成**：LangGraph 先只写一个 `generate` 节点，用 **Structured Outputs** 输出固定 JSON（主题摘要、核心结论、分块纪要、待办事项）；前端支持基础编辑 + **一键归档**（简单切分后写入 `pgvector` 和待办表）。
+- [ ] **最简版 AI 对话**：基于 `pgvector` 基础向量检索，用 FastAPI SSE 实现流式回答（支持按会议筛选）。
 
 > **MVP 验收标准**：上传一份 Markdown 会议记录或 2 分钟音视频，点一下能出结构化纪要，归档后去 AI 助手里提问，能流式答出会议内容。做到这里，项目就已经“活了”。
 
@@ -221,13 +221,13 @@ MEET/
 **目标**：把 MVP 的“普通流水线 + 基础 RAG”，升级成真正的 **Agent 工程项目**。
 
 1. 纪要 Graph 升级（亮点 1）
-   - 加上 **Critic 自检节点**（代码硬校验时间戳/片段 ID 存在性与待办字段完整性 + LLM 审查议程遗漏与幻觉，不通过自动打回重写，限最多 2 次）。
-   - 接入 `AsyncPostgresSaver` + `interrupt()` / `Command(resume=...)`，落地 **HITL 人机协同**（支持自然语言指令触发 **Agent 局部修订**，确认后再归档）。
-   - 加上 **原文溯源（Citation）**：结论和待办绑定逐字稿时间戳（支持联动跳转高亮/播放定位）或 Markdown 片段 ID，前端点击跳转高亮。
+   - [ ] 加上 **Critic 自检节点**（代码硬校验时间戳/片段 ID 存在性与待办字段完整性 + LLM 审查议程遗漏与幻觉，不通过自动打回重写，限最多 2 次）。
+   - [ ] 接入 `AsyncPostgresSaver` + `interrupt()` / `Command(resume=...)`，落地 **HITL 人机协同**（支持自然语言指令触发 **Agent 局部修订**，确认后再归档）。
+   - [ ] 加上 **原文溯源（Citation）**：结论和待办绑定逐字稿时间戳（支持联动跳转高亮/播放定位）或 Markdown 片段 ID，前端点击跳转高亮。
 2. 对话升级为 Agentic RAG（亮点 2）
-   - 检索升级为 **双层时序/章节切分 + 混合检索**（`pgvector` 向量 + PostgreSQL 全文检索 + 元数据过滤）。
-   - 接入 3 个 Tool：`search_knowledge`、`get_meeting_minutes`、`query_action_items`（待办查结构化 SQL）。
-   - 前端流式展示 **工具调用状态卡片**（如“正在检索会议片段…”、“正在查询待办表…”）和可点击的**原文引用来源**。
+   - [ ] 检索升级为 **双层时序/章节切分 + 混合检索**（`pgvector` 向量 + PostgreSQL 全文检索 + 元数据过滤）。
+   - [ ] 接入 3 个 Tool：`search_knowledge`、`get_meeting_minutes`、`query_action_items`（待办查结构化 SQL）。
+   - [ ] 前端流式展示 **工具调用状态卡片**（如“正在检索会议片段…”、“正在查询待办表…”）和可点击的**原文引用来源**。
 3. **逐字稿体验打磨**：补上 AI 建议说话人、人工修订说话人、以及 `@tanstack/react-virtual` 长列表虚拟滚动。
 
 ------
@@ -236,8 +236,8 @@ MEET/
 
 **目标**：补齐 AI 工程化视角和可量化的数据，直接写进简历。
 
-1. **运行观测看板（亮点 3）**：在 LangGraph / LLM 调用外层统一记录 Token、总耗时、首字延迟（TTFT）、成功率、失败报错和节点 Trace；前端用 `recharts` 画出看板与单次 Trace 详情。
-2. **轻量 Eval 评测脚本（隐藏加分项）**：整理 15~20 道典型问题（单场细节、跨会议对比、查待办），写个脚本对比“纯向量检索（MVP）”与“混合检索 + Tool Calling（阶段 2）”的召回率/回答准确率，得出**可写进简历的量化提升数据**。
-3. 按需收尾
+- [ ] **运行观测看板（亮点 3）**：在 LangGraph / LLM 调用外层统一记录 Token、总耗时、首字延迟（TTFT）、成功率、失败报错和节点 Trace；前端用 `recharts` 画出看板与单次 Trace 详情。
+- [ ] **轻量 Eval 评测脚本（隐藏加分项）**：整理 15~20 道典型问题（单场细节、跨会议对比、查待办），写个脚本对比“纯向量检索（MVP）”与“混合检索 + Tool Calling（阶段 2）”的召回率/回答准确率，得出**可写进简历的量化提升数据**。
+- [ ] 按需收尾
    - 如果你另一个全栈项目没用过队列，此时花半天把 `BackgroundTasks` 平滑迁到 **ARQ + Redis**；
    - 补关键接口的 `pytest` 测试，写好带架构图和演示 GIF 的 `README.md`。

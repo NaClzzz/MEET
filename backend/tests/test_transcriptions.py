@@ -31,6 +31,18 @@ class _FlakyOnceASRProvider(MockASRProvider):
         return await super().transcribe(audio_path, on_progress=on_progress)
 
 
+class _EmptyMessageErrorProvider(MockASRProvider):
+    """抛出空文本异常的测试用 ASR 提供器"""
+
+    async def transcribe(
+        self,
+        audio_path: Path,
+        on_progress: ProgressCallback | None = None,
+    ) -> ASRResult:
+        """抛出无消息的 NotImplementedError"""
+        raise NotImplementedError()
+
+
 async def _login_headers(client: AsyncClient, username: str) -> dict[str, str]:
     """使用演示账号换取 Bearer 认证头"""
     res = await client.post("/api/v1/auth/demo-switch", json={"username": username})
@@ -171,6 +183,57 @@ async def test_transcription_lifecycle_no_retranscribe_and_isolation(tmp_path: P
         app.dependency_overrides.pop(get_asr_provider, None)
 
 
+async def test_transcription_empty_exception_preserves_type_name(tmp_path: Path) -> None:
+    """验证后台任务捕获空文本异常时保留异常类名而非仅显示通用文案"""
+    async with async_session_factory() as session:
+        await seed_demo_users(session)
+
+    storage = LocalStorageProvider(tmp_path)
+    app.dependency_overrides[get_storage_provider] = lambda: storage
+    app.dependency_overrides[get_asr_provider] = lambda: _EmptyMessageErrorProvider()
+
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="http://test",
+        ) as client:
+            lin_headers = await _login_headers(client, "linchuan")
+            meeting_res = await client.post(
+                "/api/v1/meetings",
+                headers=lin_headers,
+                json={"title": "空异常保留测试"},
+            )
+            meeting_id = meeting_res.json()["id"]
+
+            try:
+                up_audio = await client.post(
+                    f"/api/v1/meetings/{meeting_id}/materials",
+                    headers=lin_headers,
+                    files={"file": ("empty_err.mp3", b"audio", "audio/mpeg")},
+                )
+                audio_id = up_audio.json()["id"]
+
+                start_res = await client.post(
+                    f"/api/v1/meetings/{meeting_id}/materials/{audio_id}/transcribe",
+                    headers=lin_headers,
+                )
+                assert start_res.status_code == 202
+
+                tasks = (
+                    await client.get(
+                        f"/api/v1/meetings/{meeting_id}/transcriptions",
+                        headers=lin_headers,
+                    )
+                ).json()
+                assert tasks[0]["status"] == "failed"
+                assert tasks[0]["error_message"] == "NotImplementedError"
+            finally:
+                await client.delete(f"/api/v1/meetings/{meeting_id}", headers=lin_headers)
+    finally:
+        app.dependency_overrides.pop(get_storage_provider, None)
+        app.dependency_overrides.pop(get_asr_provider, None)
+
+
 async def test_transcription_retry_and_recovery_and_cascade(tmp_path: Path) -> None:
     """验证失败重试递增 retry_count、服务重启中断恢复及删除资料级联清理"""
     async with async_session_factory() as session:
@@ -277,6 +340,57 @@ async def test_transcription_retry_and_recovery_and_cascade(tmp_path: Path) -> N
                             select(MaterialSegment).where(MaterialSegment.material_id == audio_id)
                         )
                     ) is None
+            finally:
+                await client.delete(f"/api/v1/meetings/{meeting_id}", headers=lin_headers)
+    finally:
+        app.dependency_overrides.pop(get_storage_provider, None)
+        app.dependency_overrides.pop(get_asr_provider, None)
+
+
+async def test_transcription_empty_exception_preserves_type_name(tmp_path: Path) -> None:
+    """验证后台任务捕获空文本异常时保留异常类名而非仅显示通用文案"""
+    async with async_session_factory() as session:
+        await seed_demo_users(session)
+
+    storage = LocalStorageProvider(tmp_path)
+    app.dependency_overrides[get_storage_provider] = lambda: storage
+    app.dependency_overrides[get_asr_provider] = lambda: _EmptyMessageErrorProvider()
+
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="http://test",
+        ) as client:
+            lin_headers = await _login_headers(client, "linchuan")
+            meeting_res = await client.post(
+                "/api/v1/meetings",
+                headers=lin_headers,
+                json={"title": "空异常保留测试"},
+            )
+            meeting_id = meeting_res.json()["id"]
+
+            try:
+                up_audio = await client.post(
+                    f"/api/v1/meetings/{meeting_id}/materials",
+                    headers=lin_headers,
+                    files={"file": ("empty_err.mp3", b"audio", "audio/mpeg")},
+                )
+                audio_id = up_audio.json()["id"]
+
+                start_res = await client.post(
+                    f"/api/v1/meetings/{meeting_id}/materials/{audio_id}/transcribe",
+                    headers=lin_headers,
+                )
+                assert start_res.status_code == 202
+
+                tasks = (
+                    await client.get(
+                        f"/api/v1/meetings/{meeting_id}/transcriptions",
+                        headers=lin_headers,
+                    )
+                ).json()
+                assert tasks[0]["status"] == "failed"
+                assert tasks[0]["error_message"] == "NotImplementedError"
             finally:
                 await client.delete(f"/api/v1/meetings/{meeting_id}", headers=lin_headers)
     finally:

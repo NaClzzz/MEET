@@ -1,3 +1,5 @@
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -5,31 +7,32 @@ import pytest
 from app.services import media_processor
 from app.services.media_processor import (
     MediaProcessingError,
+    _run_command,
     extract_mono_mp3,
     prepare_mono_audio,
-    probe_media_duration_ms,
 )
 
 
-async def test_probe_media_duration_ms_success_and_missing(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    """验证 ffprobe 时长解析成功与缺失/非正值处理"""
-    sample = tmp_path / "demo.mp4"
-    sample.write_bytes(b"fake")
+async def test_run_command_executes_via_thread_subprocess() -> None:
+    """验证 _run_command 通过工作线程子进程正确返回 stdout 与退出码"""
+    stdout, stderr, code = await _run_command(
+        [sys.executable, "-c", "import sys; sys.stdout.write('ok')"]
+    )
+    assert code == 0
+    assert stdout == b"ok"
+    assert stderr == b""
 
-    async def fake_run(args: list[str]) -> tuple[bytes, bytes, int]:
-        return b'{"format": {"duration": "12.345"}}', b"", 0
 
-    monkeypatch.setattr(media_processor, "_run_command", fake_run)
-    assert await probe_media_duration_ms(sample) == 12345
+async def test_run_command_missing_executable_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    """验证找不到外部可执行文件时抛出 MediaProcessingError"""
 
-    async def fake_run_empty(args: list[str]) -> tuple[bytes, bytes, int]:
-        return b"{}", b"", 0
+    def raise_not_found(*_args: object, **_kwargs: object) -> object:
+        """模拟子进程可执行文件缺失"""
+        raise FileNotFoundError("no such binary")
 
-    monkeypatch.setattr(media_processor, "_run_command", fake_run_empty)
-    assert await probe_media_duration_ms(sample) is None
+    monkeypatch.setattr(subprocess, "run", raise_not_found)
+    with pytest.raises(MediaProcessingError, match="未找到可执行文件"):
+        await _run_command(["missing-ffmpeg"])
 
 
 async def test_extract_mono_mp3_and_prepare_cleanup(
@@ -41,8 +44,8 @@ async def test_extract_mono_mp3_and_prepare_cleanup(
     source.write_bytes(b"fake-video")
 
     async def fake_run(args: list[str]) -> tuple[bytes, bytes, int]:
-        if args[0] == "ffprobe":
-            return b'{"format": {"duration": "4.5"}}', b"", 0
+        """模拟 ffmpeg 抽轨写入临时 MP3 文件"""
+        assert args[0] == "ffmpeg"
         out_path = Path(args[-1])
         out_path.write_bytes(b"mp3-bytes")
         return b"", b"", 0
@@ -51,11 +54,10 @@ async def test_extract_mono_mp3_and_prepare_cleanup(
 
     # 正常退出清理
     captured_tmp_path: Path | None = None
-    async with prepare_mono_audio(source) as (mono_path, duration_ms):
+    async with prepare_mono_audio(source) as mono_path:
         captured_tmp_path = mono_path
         assert mono_path.exists()
         assert mono_path.suffix == ".mp3"
-        assert duration_ms == 4500
 
     assert captured_tmp_path is not None
     assert not captured_tmp_path.exists()
@@ -64,7 +66,7 @@ async def test_extract_mono_mp3_and_prepare_cleanup(
     # 内部抛异常同样清理
     captured_err_path: Path | None = None
     with pytest.raises(RuntimeError, match="boom"):
-        async with prepare_mono_audio(source) as (mono_path, _duration_ms):
+        async with prepare_mono_audio(source) as mono_path:
             captured_err_path = mono_path
             assert mono_path.exists()
             raise RuntimeError("boom")
@@ -84,6 +86,7 @@ async def test_extract_mono_mp3_failure_raises(
     out = tmp_path / "out.mp3"
 
     async def fake_fail(args: list[str]) -> tuple[bytes, bytes, int]:
+        """模拟 ffmpeg 异常退出"""
         out.write_bytes(b"partial")
         return b"", b"invalid data", 1
 

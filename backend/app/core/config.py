@@ -30,7 +30,7 @@ class Settings(BaseSettings):
     material_token_expire_minutes: int = 10
     asr_provider: str = "dashscope"
     dashscope_api_key: str = ""
-    dashscope_asr_model: str = "fun-asr-flash-2026-06-15"
+    dashscope_asr_model: str = "fun-asr"
     dashscope_base_url: str = "https://dashscope.aliyuncs.com"
     cors_origins: Annotated[list[str], NoDecode] = [
         "http://localhost:5173",

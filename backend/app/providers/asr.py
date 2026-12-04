@@ -3,7 +3,8 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Protocol
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -92,6 +93,36 @@ class MockASRProvider:
         )
 
 
+def _normalize_dashscope_origin(base_url: str) -> str:
+    """将百炼接口地址归一化为源站 origin，兼容含路径后缀的配置"""
+    raw = base_url.strip()
+    if not raw:
+        return "https://dashscope.aliyuncs.com"
+    parsed = urlsplit(raw)
+    if parsed.scheme and parsed.netloc:
+        return f"{parsed.scheme}://{parsed.netloc}"
+    return raw.rstrip("/")
+
+
+def _upload_to_oss_sync(
+    upload_host: str,
+    form_data: dict[str, str],
+    audio_path: Path,
+) -> tuple[int, str]:
+    """在工作线程中使用同步 httpx 客户端直传临时 OSS，规避 Windows SelectorEventLoop 大包写入缺陷"""
+    with httpx.Client(
+        timeout=httpx.Timeout(120.0, connect=15.0),
+        trust_env=False,
+    ) as sync_client:
+        with audio_path.open("rb") as audio_file:
+            resp = sync_client.post(
+                upload_host,
+                data=form_data,
+                files={"file": (audio_path.name, audio_file, "audio/mpeg")},
+            )
+    return resp.status_code, resp.text
+
+
 class DashScopeASRProvider:
     """阿里云百炼 Fun-ASR 临时文件上传与异步转写实现"""
 
@@ -100,7 +131,7 @@ class DashScopeASRProvider:
     def __init__(
         self,
         api_key: str,
-        model: str = "fun-asr-flash-2026-06-15",
+        model: str = "fun-asr",
         base_url: str = "https://dashscope.aliyuncs.com",
         poll_interval_seconds: float = 2.0,
         poll_timeout_seconds: float = 900.0,
@@ -108,8 +139,8 @@ class DashScopeASRProvider:
     ) -> None:
         """初始化百炼 ASR 客户端配置"""
         self.api_key = api_key.strip()
-        self.model = model.strip() or "fun-asr-flash-2026-06-15"
-        self.base_url = base_url.rstrip("/")
+        self.model = model.strip() or "fun-asr"
+        self.base_url = _normalize_dashscope_origin(base_url)
         self.poll_interval_seconds = poll_interval_seconds
         self.poll_timeout_seconds = poll_timeout_seconds
         self._client = client
@@ -128,7 +159,10 @@ class DashScopeASRProvider:
         if self._client is not None:
             return await self._run_pipeline(self._client, audio_path, on_progress)
 
-        async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=15.0)) as client:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(60.0, connect=15.0),
+            trust_env=False,
+        ) as client:
             return await self._run_pipeline(client, audio_path, on_progress)
 
     async def _run_pipeline(
@@ -150,11 +184,13 @@ class DashScopeASRProvider:
         if on_progress is not None:
             await on_progress(85, task_id)
 
-        segments, last_end_ms = await self._fetch_and_parse_transcript(client, transcription_url)
+        segments, original_duration_ms, last_end_ms = await self._fetch_and_parse_transcript(
+            client, transcription_url
+        )
         return ASRResult(
             segments=segments,
             external_task_id=task_id,
-            duration_ms=usage_duration_ms or last_end_ms,
+            duration_ms=original_duration_ms or usage_duration_ms or last_end_ms,
         )
 
     async def _upload_temp_audio(self, client: httpx.AsyncClient, audio_path: Path) -> str:
@@ -184,20 +220,33 @@ class DashScopeASRProvider:
             or "true"
         )
 
-        audio_bytes = audio_path.read_bytes()
-        files: list[tuple[str, tuple[str | None, Any, str | None]]] = [
-            ("OSSAccessKeyId", (None, str(policy_data["oss_access_key_id"]), None)),
-            ("Signature", (None, str(policy_data["signature"]), None)),
-            ("policy", (None, str(policy_data["policy"]), None)),
-            ("x-oss-object-acl", (None, acl, None)),
-            ("x-oss-forbid-overwrite", (None, forbid_overwrite, None)),
-            ("key", (None, key, None)),
-            ("success_action_status", (None, "200", None)),
-            ("file", (audio_path.name, audio_bytes, "audio/mpeg")),
-        ]
-        upload_resp = await client.post(upload_host, files=files)
-        if upload_resp.status_code not in (200, 204):
-            raise ASRError(f"上传音频至百炼临时存储失败 ({upload_resp.status_code}): {upload_resp.text}")
+        form_data = {
+            "OSSAccessKeyId": str(policy_data["oss_access_key_id"]),
+            "Signature": str(policy_data["signature"]),
+            "policy": str(policy_data["policy"]),
+            "x-oss-object-acl": acl,
+            "x-oss-forbid-overwrite": forbid_overwrite,
+            "key": key,
+            "success_action_status": "200",
+        }
+        if self._client is None:
+            status_code, resp_text = await asyncio.to_thread(
+                _upload_to_oss_sync,
+                upload_host,
+                form_data,
+                audio_path,
+            )
+        else:
+            with audio_path.open("rb") as audio_file:
+                upload_resp = await client.post(
+                    upload_host,
+                    data=form_data,
+                    files={"file": (audio_path.name, audio_file, "audio/mpeg")},
+                )
+            status_code, resp_text = upload_resp.status_code, upload_resp.text
+
+        if status_code not in (200, 204):
+            raise ASRError(f"上传音频至百炼临时存储失败 ({status_code}): {resp_text}")
 
         return f"oss://{key}"
 
@@ -246,7 +295,11 @@ class DashScopeASRProvider:
                     raise ASRError("百炼转写完成但结果列表为空")
                 first = results[0]
                 if first.get("subtask_status") not in (None, "SUCCEEDED"):
-                    raise ASRError(f"百炼转写子任务失败: {first.get('message') or first}")
+                    err_code = str(first.get("code") or "")
+                    err_detail = first.get("message") or first
+                    if "ASR_RESPONSE_HAVE_NO_WORDS" in f"{err_code} {err_detail}":
+                        raise ASRError("音频中未检测到有效人声，请确认音视频包含清晰语音")
+                    raise ASRError(f"百炼转写子任务失败: {err_detail}")
                 transcription_url = first.get("transcription_url")
                 if not transcription_url:
                     raise ASRError("百炼转写完成但缺少 transcription_url")
@@ -255,7 +308,10 @@ class DashScopeASRProvider:
                 return str(transcription_url), duration_ms
 
             if task_status in {"FAILED", "CANCELED", "UNKNOWN"}:
-                err_detail = output.get("message") or output.get("code") or payload.get("message") or task_status
+                err_code = str(output.get("code") or "")
+                err_detail = output.get("message") or err_code or payload.get("message") or task_status
+                if "ASR_RESPONSE_HAVE_NO_WORDS" in f"{err_code} {err_detail}":
+                    raise ASRError("音频中未检测到有效人声，请确认音视频包含清晰语音")
                 raise ASRError(f"百炼转写任务失败: {err_detail}")
 
             if time.monotonic() >= deadline:
@@ -267,13 +323,23 @@ class DashScopeASRProvider:
         self,
         client: httpx.AsyncClient,
         transcription_url: str,
-    ) -> tuple[list[TranscriptSegmentData], int | None]:
-        """下载百炼转写结果 JSON 并解析为统一的句子级逐字稿分段"""
+    ) -> tuple[list[TranscriptSegmentData], int | None, int | None]:
+        """下载百炼转写结果 JSON 并解析为统一的句子级逐字稿分段与原始时长"""
         resp = await client.get(transcription_url)
         if resp.status_code != 200:
             raise ASRError(f"下载百炼转写结果失败 ({resp.status_code})")
 
         data = resp.json()
+        raw_original_ms = (data.get("properties") or {}).get("original_duration_in_milliseconds")
+        original_duration_ms: int | None = None
+        if raw_original_ms is not None:
+            try:
+                parsed_ms = int(round(float(raw_original_ms)))
+                if parsed_ms > 0:
+                    original_duration_ms = parsed_ms
+            except (TypeError, ValueError):
+                original_duration_ms = None
+
         segments: list[TranscriptSegmentData] = []
         max_end_ms: int | None = None
 
@@ -296,7 +362,7 @@ class DashScopeASRProvider:
                 )
                 max_end_ms = end_ms if max_end_ms is None else max(max_end_ms, end_ms)
 
-        return segments, max_end_ms
+        return segments, original_duration_ms, max_end_ms
 
 
 def get_asr_provider() -> ASRProvider:

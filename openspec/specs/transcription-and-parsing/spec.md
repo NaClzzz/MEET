@@ -7,22 +7,30 @@
 ## Requirements
 
 ### Requirement: 可插拔 ASR Provider 与百炼临时文件上传
-系统 SHALL 抽象统一的 `ASRProvider` 接口，支持通过配置（`ASR_PROVIDER`、`DASHSCOPE_API_KEY`、`DASHSCOPE_ASR_MODEL`、`DASHSCOPE_BASE_URL`）切换真实阿里云百炼 `DashScopeASRProvider`（默认模型 `fun-asr-flash-2026-06-15`）与测试用 `MockASRProvider`；真实转写 MUST 先通过百炼 `getPolicy` 接口将抽轨后的本地单声道音频上传至临时 OSS 获取 `oss://` 地址，再携带 `X-DashScope-Async: enable` 与 `X-DashScope-OssResourceResolve: enable` 请求头提交异步转写并开启说话人分离，轮询完成后下载转写结果解析句级时间戳与说话人标识。
+系统 SHALL 抽象统一的 `ASRProvider` 接口，支持通过配置（`ASR_PROVIDER`、`DASHSCOPE_API_KEY`、`DASHSCOPE_ASR_MODEL`、`DASHSCOPE_BASE_URL`）切换真实阿里云百炼 `DashScopeASRProvider`（默认模型 `fun-asr`）与测试用 `MockASRProvider`。真实转写 MUST 将 `DASHSCOPE_BASE_URL` 归一化为源站域名并以直连方式（禁用环境代理）调用 `getPolicy` 上传本地单声道音频至临时 OSS 获取 `oss://` 地址，再携带 `X-DashScope-Async: enable` 与 `X-DashScope-OssResourceResolve: enable` 提交开启说话人分离的异步转写任务并解析句级时间戳与说话人标识；总时长优先取 `original_duration_in_milliseconds`，遇到无有效人声或空文本异常时 MUST 落库可读失败原因。
 
 #### Scenario: 使用百炼临时文件上传提交并轮询转写成功
-- **WHEN** 系统使用 `DashScopeASRProvider` 转写一份本地音频文件
-- **THEN** 系统先调用 `getPolicy` 并将音频表单直传临时 OSS 获取 `oss://` 地址，随后提交开启说话人分离的异步转写任务并轮询至成功，返回包含 `speaker`、`start_ms`、`end_ms` 与 `text` 的分段列表
+- **WHEN** 系统使用 `DashScopeASRProvider`（默认模型 `fun-asr`）转写一份本地音频文件
+- **THEN** 系统先直连调用 `getPolicy` 并将音频表单直传临时 OSS 获取 `oss://` 地址，随后提交开启 `diarization_enabled=true` 的异步转写任务并轮询至成功，返回包含 `speaker`、`start_ms`、`end_ms` 与 `text` 的分段列表，并优先以结果 JSON 中的 `properties.original_duration_in_milliseconds` 作为 `duration_ms`（缺失时回退至 `usage.duration` 与末句 `end_ms`）
+
+#### Scenario: 兼容带路径后缀的 DASHSCOPE_BASE_URL 配置
+- **WHEN** `DASHSCOPE_BASE_URL` 配置为 `https://{workspace}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1`
+- **THEN** 系统自动提取源站 `https://{workspace}.cn-beijing.maas.aliyuncs.com` 拼接 `/api/v1/...` 接口路径并正常完成上传、提交与轮询
+
+#### Scenario: 无有效人声或空异常信息时返回可读失败原因
+- **WHEN** 百炼任务返回 `ASR_RESPONSE_HAVE_NO_WORDS` 或底层抛出 `str(exc)` 为空的异常
+- **THEN** 系统将任务置为 `failed` 并分别记录“音频中未检测到有效人声”可读提示或异常类名，不再仅显示孤立的“转写失败”
 
 #### Scenario: 使用 MockASRProvider 离线完成转写
 - **WHEN** 配置 `ASR_PROVIDER=mock` 时对音视频发起转写
 - **THEN** 系统无需请求外网即可返回带时间戳与说话人标识的确定性模拟逐字稿分段
 
-### Requirement: 音视频时长探测与单声道抽轨预处理
-系统 SHALL 在提交音视频转写前使用 `ffprobe` 探测媒体总时长（毫秒），并使用 `ffmpeg` 将音视频抽取为 16kHz 单声道 MP3 音频文件，以满足百炼说话人分离的单声道约束并压缩临时上传体积；无论处理成功或失败，系统 MUST 在结束后清理临时生成的抽轨文件。
+### Requirement: 音视频单声道抽轨预处理
+系统 SHALL 在提交音视频转写前使用跨平台非阻塞子进程方式调用 `ffmpeg` 将音视频抽取为 16kHz 单声道 MP3 音频文件，以适配百炼说话人分离的单声道约束与 Windows 事件循环兼容性并压缩临时上传体积；无论处理成功或失败，系统 MUST 在结束后清理临时生成的抽轨文件。
 
 #### Scenario: 视频文件抽轨与临时文件清理
-- **WHEN** 后台任务处理一份视频或双声道音频资料
-- **THEN** 系统先通过 `ffprobe` 记录时长并通过 `ffmpeg` 导出单声道 16kHz MP3 送入 ASR，任务结束或失败后删除该临时 MP3 文件
+- **WHEN** 后台任务在 Windows 或 Linux 环境下处理一份视频或双声道音频资料
+- **THEN** 系统无需调用 `ffprobe`，直接通过 `ffmpeg` 导出单声道 16kHz MP3 送入 ASR，任务结束或失败后删除该临时 MP3 文件
 
 ### Requirement: 音视频转写任务状态机与禁止完成后重转写
 系统 SHALL 为每份音视频资料维护至多一条转写任务记录，状态流转为 `queued -> running -> completed / failed`；对已处于 `queued`、`running` 或 `completed` 状态的音视频资料再次发起转写时，系统 MUST 返回 `409 Conflict`（转写完成后禁止重新转写，避免覆盖人工校对结果）；仅 `failed` 状态允许触发重试，复用原任务记录并递增 `retry_count`。
