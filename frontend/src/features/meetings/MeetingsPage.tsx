@@ -16,6 +16,7 @@ import { MaterialsTab } from '@/features/meetings/MaterialsTab'
 import { MeetingCreateDialog } from '@/features/meetings/MeetingCreateDialog'
 import { MeetingInfoTab } from '@/features/meetings/MeetingInfoTab'
 import { TranscriptionsTab } from '@/features/meetings/TranscriptionsTab'
+import { MinutesTab } from '@/features/meetings/minutes/MinutesTab'
 import {
   useDeleteMeetingMutation,
   useMeetingDetailQuery,
@@ -195,8 +196,8 @@ function MeetingsWorkbench() {
 
             <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
               <span>{formatMeetingRange(activeMeeting.start_time, activeMeeting.end_time)}</span>
-              {activeMeeting.host && <span>主持：{activeMeeting.host}</span>}
-              {activeMeeting.participants && <span>参会：{activeMeeting.participants}</span>}
+              {activeMeeting.host && <span>主持人：{activeMeeting.host}</span>}
+              {activeMeeting.participants && <span>参会人：{activeMeeting.participants}</span>}
             </div>
 
             <TabsList variant="line" className="mt-2 h-9 px-0">
@@ -225,11 +226,17 @@ function MeetingsWorkbench() {
             <TranscriptionsTab key={activeMeeting.id} meetingId={activeMeeting.id} />
           </TabsContent>
 
-          <TabsContent
-            value="minutes"
-            className="flex flex-1 items-center justify-center p-6 text-sm text-muted-foreground"
-          >
-            会议纪要将在下一阶段接入
+          <TabsContent value="minutes" className="min-h-0 flex-1 overflow-y-auto p-6">
+            <MinutesTab
+              key={activeMeeting.id}
+              meetingId={activeMeeting.id}
+              onOpenMaterials={() =>
+                updateUrlState({ meetingId: activeMeeting.id, tab: 'materials' })
+              }
+              onOpenTranscriptions={() =>
+                updateUrlState({ meetingId: activeMeeting.id, tab: 'transcriptions' })
+              }
+            />
           </TabsContent>
         </Tabs>
       ) : (

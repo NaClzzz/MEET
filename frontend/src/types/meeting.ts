@@ -115,3 +115,65 @@ export interface SegmentPatchInput {
   speaker: string | null
   text: string
 }
+
+/** 会议纪要状态枚举 */
+export type MinutesStatus = 'generating' | 'draft' | 'archived' | 'failed'
+
+/** 纪要总览数据结构 */
+export interface MinutesOverview {
+  summary: string
+  key_decisions: string[]
+}
+
+/** 分块纪要单条数据结构 */
+export interface MinutesSectionItem {
+  id: string
+  title: string
+  overview: string
+  detail: string
+}
+
+/** 纪要待办事项单条数据结构 */
+export interface MinutesActionItem {
+  id: string
+  title: string
+  assignee: string | null
+  due_date: string | null
+}
+
+/** 会议纪要详情响应数据结构 */
+export interface MeetingMinutesDetail {
+  id: number
+  meeting_id: number
+  status: MinutesStatus
+  source_material_ids: number[]
+  overview: MinutesOverview
+  sections: MinutesSectionItem[]
+  action_items: MinutesActionItem[]
+  error_message: string | null
+  archived_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+/** 发起初次或重新生成纪要请求体 */
+export interface MinutesGenerateInput {
+  material_ids?: number[] | null
+}
+
+/** 草稿编辑保存纪要请求体 */
+export interface MinutesUpdateInput {
+  overview: MinutesOverview
+  sections: Array<{
+    id?: string
+    title: string
+    overview: string
+    detail: string
+  }>
+  action_items: Array<{
+    id?: string
+    title: string
+    assignee: string | null
+    due_date: string | null
+  }>
+}

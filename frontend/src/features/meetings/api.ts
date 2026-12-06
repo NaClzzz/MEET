@@ -167,6 +167,7 @@ export function useDeleteMeetingMutation() {
       queryClient.removeQueries({ queryKey: ['meeting', meetingId] })
       queryClient.removeQueries({ queryKey: ['materials', meetingId] })
       queryClient.removeQueries({ queryKey: ['transcriptions', meetingId] })
+      queryClient.removeQueries({ queryKey: ['minutes', meetingId] })
       void queryClient.invalidateQueries({ queryKey: ['meetings'] })
     },
   })
