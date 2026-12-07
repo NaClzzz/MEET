@@ -10,6 +10,7 @@ from app.api.v1.router import api_router
 from app.core.config import settings
 from app.core.database import async_session_factory, engine, get_db
 from app.core.seed import seed_demo_users
+from app.services.minutes_service import recover_interrupted_minutes
 from app.services.transcription_service import recover_interrupted_tasks
 
 
@@ -20,6 +21,7 @@ async def lifespan(_: FastAPI):
     async with async_session_factory() as session:
         await seed_demo_users(session)
         await recover_interrupted_tasks(session)
+        await recover_interrupted_minutes(session)
     yield
     await engine.dispose()
 

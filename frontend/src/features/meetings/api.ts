@@ -154,6 +154,7 @@ export function useUpdateMeetingMutation(meetingId: number) {
     onSuccess: (updated) => {
       queryClient.setQueryData(['meeting', updated.id], updated)
       void queryClient.invalidateQueries({ queryKey: ['meetings'] })
+      void queryClient.invalidateQueries({ queryKey: ['action-items'] })
     },
   })
 }
@@ -169,6 +170,7 @@ export function useDeleteMeetingMutation() {
       queryClient.removeQueries({ queryKey: ['transcriptions', meetingId] })
       queryClient.removeQueries({ queryKey: ['minutes', meetingId] })
       void queryClient.invalidateQueries({ queryKey: ['meetings'] })
+      void queryClient.invalidateQueries({ queryKey: ['action-items'] })
     },
   })
 }

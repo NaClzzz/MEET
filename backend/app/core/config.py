@@ -1,12 +1,26 @@
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated
+from urllib.parse import urlsplit
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 # 根工作区 .env 文件路径
 ROOT_ENV_PATH = Path(__file__).resolve().parents[3] / ".env"
+
+
+def _normalize_dashscope_compatible_base_url(base_url: str) -> str:
+    """将百炼基础地址归一化为 OpenAI 兼容端点（.../compatible-mode/v1）"""
+    cleaned = base_url.strip().rstrip("/")
+    if not cleaned:
+        return "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    if cleaned.endswith("/compatible-mode/v1"):
+        return cleaned
+    parts = urlsplit(cleaned)
+    if parts.scheme and parts.netloc:
+        return f"{parts.scheme}://{parts.netloc}/compatible-mode/v1"
+    return f"{cleaned}/compatible-mode/v1"
 
 
 class Settings(BaseSettings):
@@ -32,10 +46,31 @@ class Settings(BaseSettings):
     dashscope_api_key: str = ""
     dashscope_asr_model: str = "fun-asr"
     dashscope_base_url: str = "https://dashscope.aliyuncs.com"
+    llm_provider: str = "openai_compatible"
+    llm_model: str = "deepseek-v4.1-flash-1017"
+    llm_enable_thinking: bool | None = True
+    llm_api_key: str = ""
+    llm_base_url: str = ""
+    embedding_provider: str = "openai_compatible"
+    embedding_model: str = "qwen3.7-text-embedding-flash"
+    embedding_dimensions: int = 1024
+    embedding_batch_size: int = 16
+    embedding_api_key: str = ""
+    embedding_base_url: str = ""
     cors_origins: Annotated[list[str], NoDecode] = [
         "http://localhost:5173",
         "http://127.0.0.1:5173",
     ]
+
+    @field_validator("llm_enable_thinking", mode="before")
+    @classmethod
+    def parse_llm_enable_thinking(cls, value: bool | str | None) -> bool | None:
+        """将空字符串环境变量解析为 None，以支持省略思考模式参数"""
+        if value is None:
+            return None
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value  # type: ignore[return-value]
 
     @field_validator("storage_local_dir", mode="after")
     @classmethod
@@ -53,6 +88,30 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return [origin.strip() for origin in value.split(",") if origin.strip()]
         return value
+
+    @property
+    def resolved_llm_api_key(self) -> str:
+        """解析生效的 LLM API Key（留空回退 DASHSCOPE_API_KEY）"""
+        return self.llm_api_key.strip() or self.dashscope_api_key.strip()
+
+    @property
+    def resolved_llm_base_url(self) -> str:
+        """解析生效的 LLM OpenAI 兼容端点（留空回退归一化后的 DASHSCOPE_BASE_URL）"""
+        if self.llm_base_url.strip():
+            return self.llm_base_url.strip().rstrip("/")
+        return _normalize_dashscope_compatible_base_url(self.dashscope_base_url)
+
+    @property
+    def resolved_embedding_api_key(self) -> str:
+        """解析生效的 Embedding API Key（留空依次回退 LLM 与 DASHSCOPE 配置）"""
+        return self.embedding_api_key.strip() or self.resolved_llm_api_key
+
+    @property
+    def resolved_embedding_base_url(self) -> str:
+        """解析生效的 Embedding OpenAI 兼容端点（留空依次回退 LLM 与 DASHSCOPE 配置）"""
+        if self.embedding_base_url.strip():
+            return self.embedding_base_url.strip().rstrip("/")
+        return self.resolved_llm_base_url
 
 
 @lru_cache

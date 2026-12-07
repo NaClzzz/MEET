@@ -1,9 +1,16 @@
 import { ArrowDownRight } from 'lucide-react'
+import { useEffect, useRef } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Separator } from '@/components/ui/separator'
 import type { MeetingMinutesDetail } from '@/types/meeting'
+
+/** 分块详情定位缓动时长（毫秒） */
+const SCROLL_DURATION_MS = 500
+
+/** 定位顶部预留间距（像素，与 scroll-mt-4 一致） */
+const SCROLL_OFFSET_PX = 16
 
 /** 纪要清爽阅读视图属性 */
 interface MinutesReadViewProps {
@@ -15,14 +22,81 @@ function formatSectionNumber(index: number): string {
   return String(index + 1).padStart(2, '0')
 }
 
+/** 查找目标元素最近的纵向可滚动祖先容器 */
+function findScrollContainer(element: HTMLElement): HTMLElement | null {
+  let parent = element.parentElement
+  while (parent) {
+    const { overflowY } = window.getComputedStyle(parent)
+    if (
+      (overflowY === 'auto' || overflowY === 'scroll') &&
+      parent.scrollHeight > parent.clientHeight
+    ) {
+      return parent
+    }
+    parent = parent.parentElement
+  }
+  return null
+}
+
 /** 会议纪要四段式文档阅读视图（先总览速读，后分块详述） */
 export function MinutesReadView({ minutes }: MinutesReadViewProps) {
   const { overview, sections, action_items: actionItems } = minutes
+  const scrollFrameRef = useRef<number | null>(null)
 
-  /** 平滑滚动定位至下方对应分块详情 */
+  useEffect(() => {
+    return () => {
+      if (scrollFrameRef.current !== null) {
+        cancelAnimationFrame(scrollFrameRef.current)
+      }
+    }
+  }, [])
+
+  /** 使用短时长 easeOutCubic 缓动快速定位至下方对应分块详情 */
   const handleScrollToSection = (sectionId: string) => {
     const target = document.getElementById(`minutes-section-${sectionId}`)
-    target?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    if (!target) return
+
+    const container = findScrollContainer(target)
+    if (!container) {
+      target.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      return
+    }
+
+    if (scrollFrameRef.current !== null) {
+      cancelAnimationFrame(scrollFrameRef.current)
+      scrollFrameRef.current = null
+    }
+
+    const startTop = container.scrollTop
+    const maxTop = Math.max(0, container.scrollHeight - container.clientHeight)
+    const deltaTop =
+      target.getBoundingClientRect().top - container.getBoundingClientRect().top - SCROLL_OFFSET_PX
+    const endTop = Math.min(maxTop, Math.max(0, startTop + deltaTop))
+    const distance = endTop - startTop
+    if (Math.abs(distance) < 1) return
+
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      container.scrollTop = endTop
+      return
+    }
+
+    let startTime: number | null = null
+    /** 逐帧推进容器滚动位置 */
+    const step = (now: number) => {
+      if (startTime === null) {
+        startTime = now
+      }
+      const progress = Math.min(1, (now - startTime) / SCROLL_DURATION_MS)
+      const eased = 1 - (1 - progress) ** 3
+      container.scrollTop = startTop + distance * eased
+      if (progress < 1) {
+        scrollFrameRef.current = requestAnimationFrame(step)
+      } else {
+        scrollFrameRef.current = null
+      }
+    }
+
+    scrollFrameRef.current = requestAnimationFrame(step)
   }
 
   return (

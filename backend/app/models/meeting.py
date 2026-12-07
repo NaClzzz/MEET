@@ -7,8 +7,11 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.database import Base
 
 if TYPE_CHECKING:
+    from app.models.action_item import ActionItem
+    from app.models.knowledge_chunk import KnowledgeChunk
     from app.models.material import Material
     from app.models.material_segment import MaterialSegment
+    from app.models.meeting_minutes import MeetingMinutes
     from app.models.transcription_task import TranscriptionTask
 
 
@@ -52,6 +55,19 @@ class Meeting(Base):
         cascade="all, delete-orphan",
     )
     segments: Mapped[list["MaterialSegment"]] = relationship(
+        back_populates="meeting",
+        cascade="all, delete-orphan",
+    )
+    minutes: Mapped["MeetingMinutes | None"] = relationship(
+        back_populates="meeting",
+        uselist=False,
+        cascade="all, delete-orphan",
+    )
+    action_items: Mapped[list["ActionItem"]] = relationship(
+        back_populates="meeting",
+        cascade="all, delete-orphan",
+    )
+    knowledge_chunks: Mapped[list["KnowledgeChunk"]] = relationship(
         back_populates="meeting",
         cascade="all, delete-orphan",
     )

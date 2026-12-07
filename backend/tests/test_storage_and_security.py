@@ -92,3 +92,58 @@ def test_storage_local_dir_resolves_relative_to_repo_root(
     abs_target = (tmp_path / "custom_storage").resolve()
     abs_settings = Settings(storage_local_dir=str(abs_target))
     assert abs_settings.storage_local_dir == str(abs_target)
+
+
+def test_llm_and_embedding_config_fallback_to_dashscope() -> None:
+    """验证 LLM 与 Embedding 凭证/端点留空时自动回退 DASHSCOPE 配置，显式配置时优先生效"""
+    fallback_settings = Settings(
+        _env_file=None,
+        dashscope_api_key="ds-key",
+        dashscope_base_url="https://ws-demo.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/",
+        llm_api_key="",
+        llm_base_url="",
+        embedding_api_key="",
+        embedding_base_url="",
+    )
+    assert fallback_settings.llm_model == "deepseek-v4.1-flash-1017"
+    assert fallback_settings.llm_enable_thinking is True
+    assert fallback_settings.embedding_model == "qwen3.7-text-embedding-flash"
+    assert fallback_settings.embedding_dimensions == 1024
+    assert fallback_settings.embedding_batch_size == 16
+    assert fallback_settings.resolved_llm_api_key == "ds-key"
+    assert (
+        fallback_settings.resolved_llm_base_url
+        == "https://ws-demo.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+    )
+    assert fallback_settings.resolved_embedding_api_key == "ds-key"
+    assert (
+        fallback_settings.resolved_embedding_base_url
+        == "https://ws-demo.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+    )
+
+    origin_only = Settings(
+        _env_file=None,
+        dashscope_api_key="ds-key",
+        dashscope_base_url="https://dashscope.aliyuncs.com",
+        llm_api_key="",
+        llm_base_url="",
+        embedding_api_key="",
+        embedding_base_url="",
+        llm_enable_thinking="",
+    )
+    assert origin_only.resolved_llm_base_url == "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    assert origin_only.llm_enable_thinking is None
+
+    custom_settings = Settings(
+        _env_file=None,
+        dashscope_api_key="ds-key",
+        dashscope_base_url="https://dashscope.aliyuncs.com",
+        llm_api_key="custom-llm-key",
+        llm_base_url="https://api.deepseek.com/v1/",
+        embedding_api_key="custom-emb-key",
+        embedding_base_url="https://api.openai.com/v1/",
+    )
+    assert custom_settings.resolved_llm_api_key == "custom-llm-key"
+    assert custom_settings.resolved_llm_base_url == "https://api.deepseek.com/v1"
+    assert custom_settings.resolved_embedding_api_key == "custom-emb-key"
+    assert custom_settings.resolved_embedding_base_url == "https://api.openai.com/v1"

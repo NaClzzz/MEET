@@ -1,7 +1,4 @@
 # MEET Agent 智能会议纪要与问答助手
-
-当前处于阶段 0（项目骨架与环境打通）：已完成本地 PostgreSQL 17（`pgvector`）+ Redis 容器编排、FastAPI + SQLAlchemy 2.0 异步后端与轻量 JWT 演示鉴权，以及 Vite+ + React + TypeScript + Tailwind CSS v4 + shadcn/ui 三视图前端骨架。
-
 ## 本地启动
 
 ### 1. 启动基础设施

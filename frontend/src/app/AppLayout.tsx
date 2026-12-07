@@ -8,11 +8,12 @@ import { useAuthStore } from '@/stores/authStore'
 /** 顶栏一级导航项定义 */
 const NAV_ITEMS = [
   { to: '/meetings', label: '会议工作台' },
+  { to: '/action-items', label: '待办总览' },
   { to: '/assistant', label: 'AI 助手' },
   { to: '/observability', label: '运行观测' },
 ] as const
 
-/** 三视图共享主布局（52px 顶栏 + 主内容区） */
+/** 四视图共享主布局（52px 顶栏 + 主内容区） */
 export function AppLayout() {
   const token = useAuthStore((s) => s.token)
   const setUser = useAuthStore((s) => s.setUser)

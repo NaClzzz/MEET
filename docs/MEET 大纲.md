@@ -209,7 +209,7 @@ MEET/
 
 - [x] **会议与资料管理**：会议增删改查；支持上传 **音视频** 与 **Markdown**。
 - [x] **最简转写与解析**：直接用 **FastAPI `BackgroundTasks`** 调用 `ffmpeg` 抽音轨 + 云端 ASR API 与 Markdown 解析，状态写数据库，前端用 TanStack Query 轮询展示进度（**先不上 ARQ、不做说话人 AI 建议**）。
-- [ ] **最简版纪要生成**：LangGraph 先只写一个 `generate` 节点，用 **Structured Outputs** 输出固定 JSON（主题摘要、核心结论、分块纪要、待办事项）；前端支持基础编辑 + **一键归档**（简单切分后写入 `pgvector` 和待办表）。
+- [x] **最简版纪要生成**：LangGraph 先只写一个 `generate` 节点，用 **Structured Outputs** 输出固定 JSON（主题摘要、核心结论、分块纪要、待办事项）；前端支持基础编辑 + **一键归档**（简单切分后写入 `pgvector` 和待办表）。
 - [ ] **最简版 AI 对话**：基于 `pgvector` 基础向量检索，用 FastAPI SSE 实现流式回答（支持按会议筛选）。
 
 > **MVP 验收标准**：上传一份 Markdown 会议记录或 2 分钟音视频，点一下能出结构化纪要，归档后去 AI 助手里提问，能流式答出会议内容。做到这里，项目就已经“活了”。

@@ -93,7 +93,7 @@ export function MeetingInfoTab({ meeting }: MeetingInfoTabProps) {
   }
 
   return (
-    <form onSubmit={handleSubmit(onSubmit)} className="flex max-w-xl flex-col gap-4">
+    <form onSubmit={handleSubmit(onSubmit)} className="mx-auto flex w-full max-w-xl flex-col gap-4">
       <div className="flex flex-col gap-1.5">
         <Label htmlFor="info-title">主题</Label>
         <Input id="info-title" {...register('title')} />
