@@ -51,6 +51,8 @@ class Settings(BaseSettings):
     llm_enable_thinking: bool | None = True
     llm_api_key: str = ""
     llm_base_url: str = ""
+    chat_llm_enable_thinking: bool | None = False
+    chat_rag_top_k: int = 6
     embedding_provider: str = "openai_compatible"
     embedding_model: str = "qwen3.7-text-embedding-flash"
     embedding_dimensions: int = 1024
@@ -62,7 +64,7 @@ class Settings(BaseSettings):
         "http://127.0.0.1:5173",
     ]
 
-    @field_validator("llm_enable_thinking", mode="before")
+    @field_validator("llm_enable_thinking", "chat_llm_enable_thinking", mode="before")
     @classmethod
     def parse_llm_enable_thinking(cls, value: bool | str | None) -> bool | None:
         """将空字符串环境变量解析为 None，以支持省略思考模式参数"""
@@ -71,6 +73,14 @@ class Settings(BaseSettings):
         if isinstance(value, str) and not value.strip():
             return None
         return value  # type: ignore[return-value]
+
+    @field_validator("chat_rag_top_k")
+    @classmethod
+    def validate_chat_rag_top_k(cls, value: int) -> int:
+        """校验对话向量检索 Top-K 必须为正整数"""
+        if value < 1:
+            raise ValueError("CHAT_RAG_TOP_K 必须为大于等于 1 的正整数")
+        return value
 
     @field_validator("storage_local_dir", mode="after")
     @classmethod

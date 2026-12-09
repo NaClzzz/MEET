@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { http } from '@/lib/http'
+import { useAssistantStore } from '@/stores/assistantStore'
 import { useAuthStore } from '@/stores/authStore'
 import type { DemoUser, LoginFormValues, TokenResponse, User } from '@/types/auth'
 
@@ -49,6 +50,7 @@ export function useLoginMutation() {
     mutationFn: loginWithPassword,
     onSuccess: (data) => {
       queryClient.clear()
+      useAssistantStore.getState().resetAll()
       setAuth(data.access_token, data.user)
     },
   })
@@ -62,6 +64,7 @@ export function useDemoSwitchMutation() {
     mutationFn: switchDemoAccount,
     onSuccess: (data) => {
       queryClient.clear()
+      useAssistantStore.getState().resetAll()
       setAuth(data.access_token, data.user)
     },
   })

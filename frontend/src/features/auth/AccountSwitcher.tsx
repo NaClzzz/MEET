@@ -3,6 +3,7 @@ import { LogOut, RefreshCw } from 'lucide-react'
 import { useLocation, useNavigate } from 'react-router'
 import { Button } from '@/components/ui/button'
 import { useDemoSwitchMutation, useDemoUsersQuery } from '@/features/auth/api'
+import { useAssistantStore } from '@/stores/assistantStore'
 import { useAuthStore } from '@/stores/authStore'
 
 /** 顶栏演示账号快速切换与退出控件 */
@@ -29,6 +30,7 @@ export function AccountSwitcher() {
   /** 退出登录并返回登录页 */
   const handleLogout = () => {
     queryClient.clear()
+    useAssistantStore.getState().resetAll()
     clearAuth()
     void navigate('/login', { replace: true })
   }

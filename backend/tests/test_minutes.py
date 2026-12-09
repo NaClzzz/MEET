@@ -1,3 +1,4 @@
+from collections.abc import AsyncIterator
 from pathlib import Path
 
 from httpx import ASGITransport, AsyncClient
@@ -28,6 +29,16 @@ class _FailingLLMProvider(LLMProvider):
         """抛出模拟超时异常"""
         _ = (system_prompt, user_prompt)
         raise LLMError("模拟百炼 LLM 调用超时")
+
+    async def stream_chat_completion(
+        self,
+        messages: list[dict[str, str]],
+        enable_thinking: bool | None = None,
+    ) -> AsyncIterator[str]:
+        """流式对话接口同样抛出模拟超时异常"""
+        _ = (messages, enable_thinking)
+        raise LLMError("模拟百炼 LLM 调用超时")
+        yield ""
 
 
 async def _login_headers(client: AsyncClient, username: str) -> dict[str, str]:

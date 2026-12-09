@@ -1,4 +1,8 @@
+import asyncio
+import inspect
+import re
 from abc import ABC, abstractmethod
+from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
@@ -32,7 +36,7 @@ def _strip_json_code_fence(raw: str) -> str:
 
 
 class LLMProvider(ABC):
-    """结构化纪要生成 LLM 抽象提供器"""
+    """结构化纪要生成与流式对话 LLM 抽象提供器"""
 
     @abstractmethod
     async def generate_structured_minutes(
@@ -41,6 +45,14 @@ class LLMProvider(ABC):
         user_prompt: str,
     ) -> GeneratedMinutesPayload:
         """调用大模型生成符合结构化契约的会议纪要"""
+
+    @abstractmethod
+    def stream_chat_completion(
+        self,
+        messages: list[dict[str, str]],
+        enable_thinking: bool | None = None,
+    ) -> AsyncIterator[str]:
+        """以流式方式调用大模型对话补全并逐片产出正文文本增量"""
 
 
 class OpenAICompatibleLLMProvider(LLMProvider):
@@ -112,6 +124,59 @@ class OpenAICompatibleLLMProvider(LLMProvider):
         except Exception as exc:
             raise LLMError(f"模型输出未能通过结构化校验: {exc}") from exc
 
+    async def stream_chat_completion(
+        self,
+        messages: list[dict[str, str]],
+        enable_thinking: bool | None = None,
+    ) -> AsyncIterator[str]:
+        """使用 OpenAI 兼容 stream=True 接口逐片透出正文 delta.content"""
+        if not self._api_key and self._client is None:
+            raise LLMError("未配置 LLM_API_KEY 或 DASHSCOPE_API_KEY，无法调用大模型对话")
+
+        request_kwargs: dict[str, Any] = {
+            "model": self._model,
+            "messages": messages,
+            "stream": True,
+        }
+        if enable_thinking is not None:
+            request_kwargs["extra_body"] = {"enable_thinking": enable_thinking}
+
+        async def _consume_stream(sdk_client: AsyncOpenAI) -> AsyncIterator[str]:
+            """消费底层异步流并确保退出或取消时安全关闭流资源"""
+            stream = await sdk_client.chat.completions.create(**request_kwargs)
+            try:
+                async for chunk in stream:
+                    choices = getattr(chunk, "choices", None)
+                    if not choices:
+                        continue
+                    delta = getattr(choices[0], "delta", None)
+                    piece = getattr(delta, "content", None) if delta is not None else None
+                    if isinstance(piece, str) and piece:
+                        yield piece
+            finally:
+                close_fn = getattr(stream, "close", None)
+                if callable(close_fn):
+                    res = close_fn()
+                    if inspect.isawaitable(res):
+                        await res
+
+        if self._client is not None:
+            async for piece in _consume_stream(self._client):
+                yield piece
+            return
+
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(180.0, connect=15.0),
+            trust_env=False,
+        ) as http_client:
+            sdk_client = AsyncOpenAI(
+                api_key=self._api_key,
+                base_url=self._base_url,
+                http_client=http_client,
+            )
+            async for piece in _consume_stream(sdk_client):
+                yield piece
+
 
 class MockLLMProvider(LLMProvider):
     """离线测试与本地演示用确定性 Mock LLM 提供器"""
@@ -172,6 +237,35 @@ class MockLLMProvider(LLMProvider):
                 ),
             ],
         )
+
+    async def stream_chat_completion(
+        self,
+        messages: list[dict[str, str]],
+        enable_thinking: bool | None = None,
+    ) -> AsyncIterator[str]:
+        """离线测试与演示用确定性分片流式对话输出"""
+        _ = enable_thinking
+        question = ""
+        system_text = ""
+        for msg in messages:
+            role = msg.get("role")
+            if role == "system" and not system_text:
+                system_text = msg.get("content", "")
+            elif role == "user":
+                question = msg.get("content", "").strip()
+
+        matched_meetings = list(
+            dict.fromkeys(re.findall(r"\[会议:\s*([^|\]]+?)\s*(?:\||])", system_text))
+        )
+        meeting_hint = "、".join(matched_meetings[:3]) if matched_meetings else "已归档会议"
+        chunks = [
+            f"根据检索到的「{meeting_hint}」相关资料，关于「{question or '本次提问'}」的整理如下：\n\n",
+            "- 已命中对应的归档纪要与原始资料切片，核心结论与执行安排均已同步。\n",
+            "- 如需核对完整细节，可展开下方参考来源并跳转对应会议纪要查看。",
+        ]
+        for piece in chunks:
+            await asyncio.sleep(0)
+            yield piece
 
 
 def get_llm_provider() -> LLMProvider:

@@ -97,6 +97,7 @@ export function useGenerateMinutesMutation(meetingId: number) {
     onSuccess: (created) => {
       queryClient.setQueryData(['minutes', meetingId], created)
       void queryClient.invalidateQueries({ queryKey: ['action-items'] })
+      void queryClient.invalidateQueries({ queryKey: ['chat-meetings'] })
     },
   })
 }
@@ -120,6 +121,7 @@ export function useArchiveMinutesMutation(meetingId: number) {
     onSuccess: (archived) => {
       queryClient.setQueryData(['minutes', meetingId], archived)
       void queryClient.invalidateQueries({ queryKey: ['action-items'] })
+      void queryClient.invalidateQueries({ queryKey: ['chat-meetings'] })
     },
   })
 }
@@ -132,6 +134,7 @@ export function useUnarchiveMinutesMutation(meetingId: number) {
     onSuccess: (draft) => {
       queryClient.setQueryData(['minutes', meetingId], draft)
       void queryClient.invalidateQueries({ queryKey: ['action-items'] })
+      void queryClient.invalidateQueries({ queryKey: ['chat-meetings'] })
     },
   })
 }
@@ -144,6 +147,7 @@ export function useDeleteMinutesMutation(meetingId: number) {
     onSuccess: () => {
       queryClient.setQueryData(['minutes', meetingId], null)
       void queryClient.invalidateQueries({ queryKey: ['action-items'] })
+      void queryClient.invalidateQueries({ queryKey: ['chat-meetings'] })
     },
   })
 }
