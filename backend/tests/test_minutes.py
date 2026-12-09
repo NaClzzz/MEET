@@ -1,10 +1,13 @@
+import asyncio
 from collections.abc import AsyncIterator
 from pathlib import Path
 
+import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
-from app.core.database import async_session_factory
+from app.core.config import settings
+from app.core.database import async_session_factory, engine
 from app.core.seed import seed_demo_users
 from app.main import app
 from app.models.action_item import ActionItem
@@ -458,6 +461,129 @@ async def test_regenerate_clears_archive_immediately_and_recovers_interrupted(
                 ).json()
                 assert after_recover["status"] == "failed"
                 assert "重启" in (after_recover["error_message"] or "")
+            finally:
+                await client.delete(f"/api/v1/meetings/{meeting_id}", headers=lin_headers)
+    finally:
+        app.dependency_overrides.pop(get_storage_provider, None)
+        app.dependency_overrides.pop(get_llm_provider, None)
+        app.dependency_overrides.pop(get_embedding_provider, None)
+
+
+class _PoolInspectingEmbeddingProvider(MockEmbeddingProvider):
+    """在向量化调用期间检查连接池占用并可模拟慢响应或并发修改的测试提供器"""
+
+    def __init__(
+        self,
+        *,
+        delay_seconds: float = 0.0,
+        on_embed=None,
+    ) -> None:
+        super().__init__(dimensions=1024)
+        self.delay_seconds = delay_seconds
+        self.on_embed = on_embed
+        self.checkedout_during_embed: list[int] = []
+
+    async def embed_texts(self, texts: list[str]) -> list[list[float]]:
+        """记录外部 Embedding 等待时的连接池借出数并按配置延迟或执行回调"""
+        self.checkedout_during_embed.append(engine.pool.checkedout())
+        if self.on_embed is not None:
+            await self.on_embed()
+        if self.delay_seconds > 0:
+            await asyncio.sleep(self.delay_seconds)
+        return await super().embed_texts(texts)
+
+
+async def test_archive_releases_db_connection_and_enforces_timeout_and_version(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """验证归档调用 Embedding 前释放数据库连接、超时返回 504 不提交、并发编辑返回 409"""
+    async with async_session_factory() as session:
+        await seed_demo_users(session)
+
+    storage = LocalStorageProvider(tmp_path)
+    spy_embedding = _PoolInspectingEmbeddingProvider()
+    app.dependency_overrides[get_storage_provider] = lambda: storage
+    app.dependency_overrides[get_llm_provider] = lambda: MockLLMProvider()
+    app.dependency_overrides[get_embedding_provider] = lambda: spy_embedding
+
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="http://test",
+        ) as client:
+            lin_headers = await _login_headers(client, "linchuan")
+            meeting_res = await client.post(
+                "/api/v1/meetings",
+                headers=lin_headers,
+                json={"title": "归档事务与超时测试"},
+            )
+            assert meeting_res.status_code == 201
+            meeting_id = meeting_res.json()["id"]
+
+            try:
+                up_md = await client.post(
+                    f"/api/v1/meetings/{meeting_id}/materials",
+                    headers=lin_headers,
+                    files={"file": ("doc.md", b"# Topic\nSome points.", "text/markdown")},
+                )
+                assert up_md.status_code == 201
+
+                gen_res = await client.post(
+                    f"/api/v1/meetings/{meeting_id}/minutes/generate",
+                    headers=lin_headers,
+                )
+                assert gen_res.status_code == 202
+
+                # 1. 向量化超时返回 504，且不落库归档，后续重试可正常归档（不会 409）
+                spy_embedding.delay_seconds = 0.25
+                monkeypatch.setattr(settings, "archive_embedding_timeout_seconds", 0.05)
+                timeout_res = await client.post(
+                    f"/api/v1/meetings/{meeting_id}/minutes/archive",
+                    headers=lin_headers,
+                )
+                assert timeout_res.status_code == 504
+                assert spy_embedding.checkedout_during_embed == [0]
+
+                after_timeout = (
+                    await client.get(f"/api/v1/meetings/{meeting_id}/minutes", headers=lin_headers)
+                ).json()
+                assert after_timeout["status"] == "draft"
+
+                # 2. 归档向量化期间若草稿被并发修改，最终提交检测版本冲突并返回 409
+                spy_embedding.delay_seconds = 0.0
+                monkeypatch.setattr(settings, "archive_embedding_timeout_seconds", 5.0)
+
+                async def _concurrent_edit() -> None:
+                    edit_res = await client.put(
+                        f"/api/v1/meetings/{meeting_id}/minutes",
+                        headers=lin_headers,
+                        json={
+                            "overview": {"summary": "并发修订后的摘要", "key_decisions": []},
+                            "sections": after_timeout["sections"],
+                            "action_items": after_timeout["action_items"],
+                        },
+                    )
+                    assert edit_res.status_code == 200
+
+                spy_embedding.on_embed = _concurrent_edit
+                conflict_res = await client.post(
+                    f"/api/v1/meetings/{meeting_id}/minutes/archive",
+                    headers=lin_headers,
+                )
+                assert conflict_res.status_code == 409
+                assert "已变更" in conflict_res.json()["detail"]
+
+                # 3. 无并发冲突时正常归档成功，且等待 Embedding 期间连接池借出数始终为 0
+                spy_embedding.on_embed = None
+                spy_embedding.checkedout_during_embed.clear()
+                ok_res = await client.post(
+                    f"/api/v1/meetings/{meeting_id}/minutes/archive",
+                    headers=lin_headers,
+                )
+                assert ok_res.status_code == 200
+                assert ok_res.json()["status"] == "archived"
+                assert spy_embedding.checkedout_during_embed == [0]
             finally:
                 await client.delete(f"/api/v1/meetings/{meeting_id}", headers=lin_headers)
     finally:

@@ -41,6 +41,8 @@ class Settings(BaseSettings):
     storage_local_dir: str = str(Path(__file__).resolve().parents[2] / "storage")
     max_media_upload_bytes: int = 200 * 1024 * 1024
     max_markdown_upload_bytes: int = 10 * 1024 * 1024
+    max_request_body_bytes: int = 10 * 1024 * 1024
+    max_upload_request_overhead_bytes: int = 1024 * 1024
     material_token_expire_minutes: int = 10
     asr_provider: str = "dashscope"
     dashscope_api_key: str = ""
@@ -57,6 +59,8 @@ class Settings(BaseSettings):
     embedding_model: str = "qwen3.7-text-embedding-flash"
     embedding_dimensions: int = 1024
     embedding_batch_size: int = 16
+    archive_embedding_timeout_seconds: float = 90.0
+    chat_embedding_timeout_seconds: float = 30.0
     embedding_api_key: str = ""
     embedding_base_url: str = ""
     cors_origins: Annotated[list[str], NoDecode] = [
@@ -80,6 +84,17 @@ class Settings(BaseSettings):
         """校验对话向量检索 Top-K 必须为正整数"""
         if value < 1:
             raise ValueError("CHAT_RAG_TOP_K 必须为大于等于 1 的正整数")
+        return value
+
+    @field_validator(
+        "archive_embedding_timeout_seconds",
+        "chat_embedding_timeout_seconds",
+    )
+    @classmethod
+    def validate_embedding_timeouts(cls, value: float) -> float:
+        """校验向量化超时上限必须为正数"""
+        if value <= 0:
+            raise ValueError("向量化超时配置必须大于 0")
         return value
 
     @field_validator("storage_local_dir", mode="after")

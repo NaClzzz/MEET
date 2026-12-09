@@ -1,4 +1,6 @@
+import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from typing import Literal, cast
 
@@ -11,6 +13,7 @@ from app.agents.minutes_graph import (
     MeetingMeta,
     invoke_minutes_graph,
 )
+from app.core.config import settings
 from app.core.database import async_session_factory
 from app.models.action_item import ActionItem
 from app.models.knowledge_chunk import KnowledgeChunk
@@ -333,8 +336,9 @@ async def archive_meeting_minutes(
     meeting_id: int,
     user_id: int,
     embedding_provider: EmbeddingProvider,
+    is_disconnected: Callable[[], Awaitable[bool]] | None = None,
 ) -> MeetingMinutesResponse:
-    """同步一键归档：事务外分批向量化，单事务内原子写入 action_items 与 knowledge_chunks"""
+    """同步一键归档：释放读事务后执行受超时保护的分批向量化，再在短写事务内原子落库"""
     meeting = await get_owned_meeting(db, meeting_id, user_id)
     minutes = await db.scalar(
         select(MeetingMinutes).where(MeetingMinutes.meeting_id == meeting_id)
@@ -347,19 +351,37 @@ async def archive_meeting_minutes(
             detail="仅待修订状态的纪要允许归档",
         )
 
+    meeting_title = meeting.title
+    expected_updated_at = minutes.updated_at
     dto = _to_minutes_response(minutes)
     # 仅读取仍存在的 source_material_ids 对应片段，期间被删除的资料自动跳过
     segments = await _load_segments_for_materials(db, meeting_id, dto.source_material_ids)
+    # 调用外部 Embedding 前主动结束读事务并归还连接，避免长事务占用连接池
+    await db.rollback()
+
     chunk_drafts = build_meeting_knowledge_chunks(
         meeting_id=meeting_id,
-        meeting_title=meeting.title,
+        meeting_title=meeting_title,
         overview=dto.overview,
         sections=dto.sections,
         segments=segments,
     )
 
     try:
-        vectors = await embedding_provider.embed_texts([chunk.content for chunk in chunk_drafts])
+        vectors = await asyncio.wait_for(
+            embedding_provider.embed_texts([chunk.content for chunk in chunk_drafts]),
+            timeout=settings.archive_embedding_timeout_seconds,
+        )
+    except TimeoutError as exc:
+        logger.warning(
+            "纪要归档向量化超时 (meeting_id=%s, timeout=%.1fs)",
+            meeting_id,
+            settings.archive_embedding_timeout_seconds,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="归档向量化超时，请稍后重试",
+        ) from exc
     except Exception as exc:
         logger.exception("纪要归档向量化失败 (meeting_id=%s)", meeting_id)
         raise HTTPException(
@@ -367,7 +389,35 @@ async def archive_meeting_minutes(
             detail=f"归档向量化失败：{_format_minutes_error(exc)}",
         ) from exc
 
-    # 单事务内原子替换待办与知识切片并切换为 archived
+    if is_disconnected is not None and await is_disconnected():
+        logger.warning("客户端在向量化阶段已断开连接，放弃提交归档 (meeting_id=%s)", meeting_id)
+        raise HTTPException(
+            status_code=499,
+            detail="客户端已取消归档请求",
+        )
+
+    # 独立短写事务：加行锁复核纪要状态与版本，原子替换待办与知识切片并切换为 archived
+    locked_minutes = await db.scalar(
+        select(MeetingMinutes)
+        .where(MeetingMinutes.meeting_id == meeting_id)
+        .with_for_update()
+    )
+    if locked_minutes is None:
+        await db.rollback()
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="会议纪要不存在")
+    if locked_minutes.status != "draft":
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="仅待修订状态的纪要允许归档",
+        )
+    if locked_minutes.updated_at != expected_updated_at:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="归档期间纪要内容已变更，请刷新后重试",
+        )
+
     await db.execute(delete(ActionItem).where(ActionItem.meeting_id == meeting_id))
     await db.execute(delete(KnowledgeChunk).where(KnowledgeChunk.meeting_id == meeting_id))
 
@@ -375,7 +425,7 @@ async def archive_meeting_minutes(
         db.add(
             ActionItem(
                 meeting_id=meeting_id,
-                minutes_id=minutes.id,
+                minutes_id=locked_minutes.id,
                 client_item_id=item.id,
                 title=item.title,
                 assignee=item.assignee,
@@ -400,12 +450,12 @@ async def archive_meeting_minutes(
             )
         )
 
-    minutes.status = "archived"
-    minutes.archived_at = datetime.now(timezone.utc)
-    minutes.error_message = None
+    locked_minutes.status = "archived"
+    locked_minutes.archived_at = datetime.now(timezone.utc)
+    locked_minutes.error_message = None
     await db.commit()
-    await db.refresh(minutes)
-    return _to_minutes_response(minutes)
+    await db.refresh(locked_minutes)
+    return _to_minutes_response(locked_minutes)
 
 
 async def unarchive_meeting_minutes(

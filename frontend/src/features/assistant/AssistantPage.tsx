@@ -215,10 +215,7 @@ export function AssistantPage() {
           <span className="truncate text-sm font-medium text-foreground">{scopeSummary}</span>
         </header>
 
-        <ChatMessageList
-          messages={messages}
-          hasArchivedMeetings={archivedMeetings.length > 0}
-        />
+        <ChatMessageList messages={messages} hasArchivedMeetings={archivedMeetings.length > 0} />
 
         <ChatComposer
           value={inputValue}

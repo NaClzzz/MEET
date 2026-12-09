@@ -1,10 +1,13 @@
+import asyncio
 import json
 from collections.abc import AsyncIterator
 from pathlib import Path
 
+import pytest
 from httpx import ASGITransport, AsyncClient
 
-from app.core.database import async_session_factory
+from app.core.config import settings
+from app.core.database import async_session_factory, engine
 from app.core.seed import seed_demo_users
 from app.main import app
 from app.providers.asr import MockASRProvider, get_asr_provider
@@ -325,4 +328,84 @@ async def test_rag_chat_scopes_sse_stream_isolation_and_error_handling(tmp_path:
         ) as cleanup_client:
             for headers, meeting_id in created_meetings:
                 await cleanup_client.delete(f"/api/v1/meetings/{meeting_id}", headers=headers)
+        app.dependency_overrides.clear()
+
+
+class _ChatPoolSpyEmbeddingProvider(MockEmbeddingProvider):
+    """在问答向量化阶段校验连接池已归还并支持模拟超时的测试提供器"""
+
+    def __init__(self, *, delay_seconds: float = 0.0) -> None:
+        super().__init__(dimensions=1024)
+        self.delay_seconds = delay_seconds
+        self.checkedout_during_embed: list[int] = []
+
+    async def embed_texts(self, texts: list[str]) -> list[list[float]]:
+        """记录外部 Embedding 等待时的连接池借出数并按需延迟"""
+        self.checkedout_during_embed.append(engine.pool.checkedout())
+        if self.delay_seconds > 0:
+            await asyncio.sleep(self.delay_seconds)
+        return await super().embed_texts(texts)
+
+
+async def test_chat_releases_db_connection_during_embedding_and_handles_timeout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """验证问答调用外部 Embedding 前释放数据库连接，且超时在开启 SSE 流前返回 504"""
+    async with async_session_factory() as session:
+        await seed_demo_users(session)
+
+    storage = LocalStorageProvider(tmp_path)
+    spy_embedding = _ChatPoolSpyEmbeddingProvider()
+    app.dependency_overrides[get_storage_provider] = lambda: storage
+    app.dependency_overrides[get_asr_provider] = lambda: MockASRProvider()
+    app.dependency_overrides[get_llm_provider] = lambda: MockLLMProvider()
+    app.dependency_overrides[get_embedding_provider] = lambda: spy_embedding
+
+    meeting_id: int | None = None
+    lin_headers: dict[str, str] = {}
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="http://test",
+        ) as client:
+            lin_headers = await _login_headers(client, "linchuan")
+            meeting_id = await _create_meeting_with_minutes(
+                client,
+                lin_headers,
+                title="问答连接释放测试会议",
+                host="林川",
+                markdown_body="# 连接池优化\n等待外部向量化接口前先关闭读事务。",
+                archive=True,
+            )
+
+            # 1. 正常提问时，等待 Embedding 期间数据库连接池借出数为 0
+            spy_embedding.checkedout_during_embed.clear()
+            ok_res = await client.post(
+                "/api/v1/chat/stream",
+                headers=lin_headers,
+                json={"query": "连接池怎么优化？", "meeting_ids": [meeting_id]},
+            )
+            assert ok_res.status_code == 200
+            assert spy_embedding.checkedout_during_embed == [0]
+            events = _parse_sse_events(ok_res.text)
+            assert events[-1][0] == "done"
+
+            # 2. 提问向量化超时在进入 SSE 流之前返回 JSON 504
+            spy_embedding.delay_seconds = 0.25
+            monkeypatch.setattr(settings, "chat_embedding_timeout_seconds", 0.05)
+            timeout_res = await client.post(
+                "/api/v1/chat/stream",
+                headers=lin_headers,
+                json={"query": "触发超时", "meeting_ids": [meeting_id]},
+            )
+            assert timeout_res.status_code == 504
+            assert "超时" in timeout_res.json()["detail"]
+    finally:
+        if meeting_id is not None and lin_headers:
+            async with AsyncClient(
+                transport=ASGITransport(app=app),
+                base_url="http://test",
+            ) as cleanup_client:
+                await cleanup_client.delete(f"/api/v1/meetings/{meeting_id}", headers=lin_headers)
         app.dependency_overrides.clear()

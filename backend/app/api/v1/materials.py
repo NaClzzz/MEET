@@ -1,6 +1,6 @@
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, Query, Response, UploadFile, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,16 +28,38 @@ async def list_meeting_materials(
     "/meetings/{meeting_id}/materials",
     response_model=MaterialItem,
     status_code=status.HTTP_201_CREATED,
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "multipart/form-data": {
+                    "schema": {
+                        "type": "object",
+                        "properties": {
+                            "file": {"type": "string", "format": "binary"},
+                        },
+                        "required": ["file"],
+                    }
+                }
+            },
+        }
+    },
 )
 async def upload_meeting_material(
     meeting_id: int,
-    file: UploadFile = File(...),
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
     storage: StorageProvider = Depends(get_storage_provider),
 ) -> MaterialItem:
-    """流式上传音视频或 Markdown 资料至指定会议"""
-    return await material_service.upload_material(db, storage, meeting_id, current_user, file)
+    """先鉴权与校验归属，再流式解析上传音视频或 Markdown 资料至指定会议"""
+    return await material_service.upload_material_from_request(
+        db=db,
+        storage=storage,
+        meeting_id=meeting_id,
+        user=current_user,
+        request=request,
+    )
 
 
 @router.delete(

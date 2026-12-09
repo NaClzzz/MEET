@@ -66,11 +66,7 @@ function MinutesGeneratingSkeleton() {
 }
 
 /** 会议工作台 Tab 4：会议纪要生成、阅读、条目编辑与归档 */
-export function MinutesTab({
-  meetingId,
-  onOpenMaterials,
-  onOpenTranscriptions,
-}: MinutesTabProps) {
+export function MinutesTab({ meetingId, onOpenMaterials, onOpenTranscriptions }: MinutesTabProps) {
   const materialsQuery = useMaterialsQuery(meetingId)
   const minutesQuery = useMinutesQuery(meetingId)
   const generateMutation = useGenerateMinutesMutation(meetingId)

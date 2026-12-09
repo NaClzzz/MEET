@@ -210,7 +210,7 @@ MEET/
 - [x] **会议与资料管理**：会议增删改查；支持上传 **音视频** 与 **Markdown**。
 - [x] **最简转写与解析**：直接用 **FastAPI `BackgroundTasks`** 调用 `ffmpeg` 抽音轨 + 云端 ASR API 与 Markdown 解析，状态写数据库，前端用 TanStack Query 轮询展示进度（**先不上 ARQ、不做说话人 AI 建议**）。
 - [x] **最简版纪要生成**：LangGraph 先只写一个 `generate` 节点，用 **Structured Outputs** 输出固定 JSON（主题摘要、核心结论、分块纪要、待办事项）；前端支持基础编辑 + **一键归档**（简单切分后写入 `pgvector` 和待办表）。
-- [ ] **最简版 AI 对话**：基于 `pgvector` 基础向量检索，用 FastAPI SSE 实现流式回答（支持按会议筛选）。
+- [x] **最简版 AI 对话**：基于 `pgvector` 基础向量检索，用 FastAPI SSE 实现流式回答（支持按会议筛选）。
 
 > **MVP 验收标准**：上传一份 Markdown 会议记录或 2 分钟音视频，点一下能出结构化纪要，归档后去 AI 助手里提问，能流式答出会议内容。做到这里，项目就已经“活了”。
 
@@ -221,13 +221,24 @@ MEET/
 **目标**：把 MVP 的“普通流水线 + 基础 RAG”，升级成真正的 **Agent 工程项目**。
 
 1. 纪要 Graph 升级（亮点 1）
-   - [ ] 加上 **Critic 自检节点**（代码硬校验时间戳/片段 ID 存在性与待办字段完整性 + LLM 审查议程遗漏与幻觉，不通过自动打回重写，限最多 2 次）。
-   - [ ] 接入 `AsyncPostgresSaver` + `interrupt()` / `Command(resume=...)`，落地 **HITL 人机协同**（支持自然语言指令触发 **Agent 局部修订**，确认后再归档）。
-   - [ ] 加上 **原文溯源（Citation）**：结论和待办绑定逐字稿时间戳（支持联动跳转高亮/播放定位）或 Markdown 片段 ID，前端点击跳转高亮。
-2. 对话升级为 Agentic RAG（亮点 2）
-   - [ ] 检索升级为 **双层时序/章节切分 + 混合检索**（`pgvector` 向量 + PostgreSQL 全文检索 + 元数据过滤）。
-   - [ ] 接入 3 个 Tool：`search_knowledge`、`get_meeting_minutes`、`query_action_items`（待办查结构化 SQL）。
+   - [ ] 加上 **可验证原文溯源**：  
+结论与待办绑定真实 `segment_id` / `start_ms`（并经过 Critic 代码校验杜绝伪造引用），前端点击可高亮定位到具体逐字稿片段。  
+   - [ ] 加上 **「确定性硬规则 + LLM 语义」双层 Critic 自检闭环**  
+在 LangGraph 中将 Critic 拆成两级：
+     - **确定性代码校验（0 成本）**：校验时间戳 / `segment_id` 是否真实存在于数据库、待办字段完整性、JSON 结构合法性；
+     - **LLM 语义审阅**：对照会议议程（`meeting.agenda`）检查是否漏掉关键议题、是否存在原文无依据的幻觉结论；
+     - **有界定向重写**：不通过时把具体错误清单回传生成节点做定向修正，限制 `max_retries <= 2`，防止死循环和成本失控。  
+   - [ ] 加上 **HITL 人机协同 + 自然语言局部修订**  
+基于 LangGraph `AsyncPostgresSaver` + `interrupt()` / `Command(resume=...)` 实现可恢复的挂起审阅态；自然语言指令触发后，Agent 只对受影响的 `section` 或 `action_items` 输出**局部变更（Diff / Patch）**，前端展示变更并由用户确认后再原子归档。
+
+2. 对话升级为 Agentic RAG（亮点 2）  
+**结构化与非结构化双轨路由（Router / 轻量 Tool Calling）**
+**PostgreSQL 原生 Hybrid Search（向量 + 中文关键词 + RRF 融合 + 可选 Rerank）**
+**多轮指代消解与条件式 Query 改写（Conditional Query Rewrite）**
+**多粒度检索与上下文窗口扩展（Window Expansion）**
+
    - [ ] 前端流式展示 **工具调用状态卡片**（如“正在检索会议片段…”、“正在查询待办表…”）和可点击的**原文引用来源**。
+
 3. **逐字稿体验打磨**：补上 AI 建议说话人、人工修订说话人、以及 `@tanstack/react-virtual` 长列表虚拟滚动。
 
 ------

@@ -1,4 +1,4 @@
-from fastapi import APIRouter, BackgroundTasks, Depends, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -89,6 +89,7 @@ async def update_minutes_endpoint(
 )
 async def archive_minutes_endpoint(
     meeting_id: int,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
     embedding_provider: EmbeddingProvider = Depends(get_embedding_provider),
@@ -99,6 +100,7 @@ async def archive_minutes_endpoint(
         meeting_id=meeting_id,
         user_id=current_user.id,
         embedding_provider=embedding_provider,
+        is_disconnected=request.is_disconnected,
     )
 
 

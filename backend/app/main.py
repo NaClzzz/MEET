@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.v1.router import api_router
 from app.core.config import settings
 from app.core.database import async_session_factory, engine, get_db
+from app.core.middleware import RequestBodySizeLimitMiddleware
 from app.core.seed import seed_demo_users
 from app.services.minutes_service import recover_interrupted_minutes
 from app.services.transcription_service import recover_interrupted_tasks
@@ -28,6 +29,8 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title=settings.app_name, lifespan=lifespan)
 
+# 先注册请求体上限中间件，再注册 CORSMiddleware（后注册者位于最外层，保证 413 也携带 CORS 头）
+app.add_middleware(RequestBodySizeLimitMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,

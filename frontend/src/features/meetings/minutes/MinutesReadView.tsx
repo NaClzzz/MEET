@@ -190,12 +190,8 @@ export function MinutesReadView({ minutes }: MinutesReadViewProps) {
                 {actionItems.map((item) => (
                   <tr key={item.id} className="hover:bg-muted/20">
                     <td className="px-3.5 py-2.5">{item.title}</td>
-                    <td className="px-3.5 py-2.5 text-muted-foreground">
-                      {item.assignee || '-'}
-                    </td>
-                    <td className="px-3.5 py-2.5 text-muted-foreground">
-                      {item.due_date || '-'}
-                    </td>
+                    <td className="px-3.5 py-2.5 text-muted-foreground">{item.assignee || '-'}</td>
+                    <td className="px-3.5 py-2.5 text-muted-foreground">{item.due_date || '-'}</td>
                   </tr>
                 ))}
               </tbody>

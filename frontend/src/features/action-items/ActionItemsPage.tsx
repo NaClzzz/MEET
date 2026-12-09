@@ -77,8 +77,7 @@ export function ActionItemsPage() {
     deleteMutation.mutate({ actionItemId, meetingId })
   }
 
-  const mutationError =
-    createMutation.isError || toggleMutation.isError || deleteMutation.isError
+  const mutationError = createMutation.isError || toggleMutation.isError || deleteMutation.isError
 
   return (
     <div className="flex-1 overflow-y-auto">
@@ -212,9 +211,7 @@ export function ActionItemsPage() {
                       <Input
                         autoFocus
                         value={draft.title}
-                        onChange={(e) =>
-                          setDraft((prev) => ({ ...prev, title: e.target.value }))
-                        }
+                        onChange={(e) => setDraft((prev) => ({ ...prev, title: e.target.value }))}
                         placeholder="待办事项"
                         className="h-8 min-w-0 flex-1 text-sm"
                         disabled={createMutation.isPending}
@@ -230,9 +227,7 @@ export function ActionItemsPage() {
                       />
                       <Input
                         value={draft.dueDate}
-                        onChange={(e) =>
-                          setDraft((prev) => ({ ...prev, dueDate: e.target.value }))
-                        }
+                        onChange={(e) => setDraft((prev) => ({ ...prev, dueDate: e.target.value }))}
                         placeholder="截止时间"
                         className="h-8 w-28 shrink-0 text-xs"
                         disabled={createMutation.isPending}

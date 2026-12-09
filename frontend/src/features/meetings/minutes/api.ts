@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { HTTPError } from 'ky'
+import { HTTPError, TimeoutError } from 'ky'
 import { http } from '@/lib/http'
 import type {
   MaterialItem,
@@ -17,8 +17,14 @@ export function getReadyMaterials(materials: MaterialItem[]): MaterialItem[] {
   })
 }
 
-/** 从 ky HTTP 错误响应中提取后端可读错误 detail */
+/** 归档接口前端请求超时毫秒数（须严格大于后端 ARCHIVE_EMBEDDING_TIMEOUT_SECONDS=90s） */
+const ARCHIVE_REQUEST_TIMEOUT_MS = 120_000
+
+/** 从 ky HTTP 或超时错误中提取可读错误提示 */
 export async function extractApiErrorMessage(error: unknown, fallback: string): Promise<string> {
+  if (error instanceof TimeoutError) {
+    return '请求超时，正在同步最新状态，请稍后确认'
+  }
   if (error instanceof HTTPError) {
     try {
       const data = (await error.response.clone().json()) as { detail?: unknown }
@@ -52,23 +58,22 @@ export function updateMeetingMinutes(
   meetingId: number,
   payload: MinutesUpdateInput,
 ): Promise<MeetingMinutesDetail> {
-  return http
-    .put(`meetings/${meetingId}/minutes`, { json: payload })
-    .json<MeetingMinutesDetail>()
+  return http.put(`meetings/${meetingId}/minutes`, { json: payload }).json<MeetingMinutesDetail>()
 }
 
-/** 同步一键归档会议纪要（放宽至 60s 以容错长会议分批向量化） */
+/** 同步一键归档会议纪要（120s 超时且禁用重试，严格大于后端 90s 向量化超时上限） */
 export function archiveMeetingMinutes(meetingId: number): Promise<MeetingMinutesDetail> {
   return http
-    .post(`meetings/${meetingId}/minutes/archive`, { timeout: 60_000 })
+    .post(`meetings/${meetingId}/minutes/archive`, {
+      timeout: ARCHIVE_REQUEST_TIMEOUT_MS,
+      retry: 0,
+    })
     .json<MeetingMinutesDetail>()
 }
 
 /** 解除已归档会议纪要并退回草稿态 */
 export function unarchiveMeetingMinutes(meetingId: number): Promise<MeetingMinutesDetail> {
-  return http
-    .post(`meetings/${meetingId}/minutes/unarchive`)
-    .json<MeetingMinutesDetail>()
+  return http.post(`meetings/${meetingId}/minutes/unarchive`).json<MeetingMinutesDetail>()
 }
 
 /** 删除会议纪要及其归档数据 */
@@ -113,13 +118,18 @@ export function useUpdateMinutesMutation(meetingId: number) {
   })
 }
 
-/** 一键归档纪要 Mutation Hook */
+/** 一键归档纪要 Mutation Hook（异常时同步刷新服务端状态，避免网络抖动后误重试 409） */
 export function useArchiveMinutesMutation(meetingId: number) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: () => archiveMeetingMinutes(meetingId),
     onSuccess: (archived) => {
       queryClient.setQueryData(['minutes', meetingId], archived)
+      void queryClient.invalidateQueries({ queryKey: ['action-items'] })
+      void queryClient.invalidateQueries({ queryKey: ['chat-meetings'] })
+    },
+    onError: () => {
+      void queryClient.invalidateQueries({ queryKey: ['minutes', meetingId] })
       void queryClient.invalidateQueries({ queryKey: ['action-items'] })
       void queryClient.invalidateQueries({ queryKey: ['chat-meetings'] })
     },

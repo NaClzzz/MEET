@@ -21,7 +21,10 @@ export function ChatMessageList({ messages, hasArchivedMeetings }: ChatMessageLi
   return (
     <div className="relative min-h-0 flex-1">
       <div ref={scrollRef} className="h-full overflow-y-auto">
-        <div ref={contentRef} className="mx-auto flex min-h-full w-full max-w-3xl flex-col px-6 py-6">
+        <div
+          ref={contentRef}
+          className="mx-auto flex min-h-full w-full max-w-3xl flex-col px-6 py-6"
+        >
           {messages.length === 0 ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-3 text-center">
               <div className="flex h-10 w-10 items-center justify-center rounded-full bg-muted text-muted-foreground">

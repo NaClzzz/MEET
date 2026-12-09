@@ -188,3 +188,127 @@ async def test_material_upload_oversize_returns_413(
         assert [p for p in tmp_path.rglob("*") if p.is_file()] == []
     finally:
         await client.delete(f"/api/v1/meetings/{meeting_id}", headers=lin_headers)
+
+
+async def test_material_upload_prechecks_auth_ownership_and_entry_limits(
+    client_with_tmp_storage: tuple[AsyncClient, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """验证上传前先鉴权与归属校验（不读 body）、入口体积拦截以及按类型前置拒绝"""
+    client, tmp_path = client_with_tmp_storage
+    lin_headers = await _login_headers(client, "linchuan")
+    chen_headers = await _login_headers(client, "chenmo")
+
+    meeting_res = await client.post(
+        "/api/v1/meetings",
+        headers=lin_headers,
+        json={"title": "前置拦截测试会议"},
+    )
+    assert meeting_res.status_code == 201
+    meeting_id = meeting_res.json()["id"]
+
+    try:
+        # 1. 未鉴权请求必须在读取 multipart body 之前即返回 401
+        unauth_body_read = False
+
+        async def _unauth_stream():
+            nonlocal unauth_body_read
+            unauth_body_read = True
+            yield b"--boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.mp3\"\r\n\r\n"
+            yield b"x" * 1024
+            yield b"\r\n--boundary--\r\n"
+
+        unauth_res = await client.post(
+            f"/api/v1/meetings/{meeting_id}/materials",
+            headers={"Content-Type": "multipart/form-data; boundary=boundary"},
+            content=_unauth_stream(),
+        )
+        assert unauth_res.status_code == 401
+        assert unauth_body_read is False
+
+        # 2. 跨用户请求必须在读取 multipart body 之前即返回 404
+        cross_body_read = False
+
+        async def _cross_stream():
+            nonlocal cross_body_read
+            cross_body_read = True
+            yield b"--boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.mp3\"\r\n\r\n"
+            yield b"x" * 1024
+            yield b"\r\n--boundary--\r\n"
+
+        cross_res = await client.post(
+            f"/api/v1/meetings/{meeting_id}/materials",
+            headers={
+                **chen_headers,
+                "Content-Type": "multipart/form-data; boundary=boundary",
+            },
+            content=_cross_stream(),
+        )
+        assert cross_res.status_code == 404
+        assert cross_body_read is False
+
+        # 3. 入口中间件依据 Content-Length 直接返回 JSON 413（不读 body）
+        oversized_entry_read = False
+
+        async def _oversized_entry_stream():
+            nonlocal oversized_entry_read
+            oversized_entry_read = True
+            yield b"ignored"
+
+        monkeypatch.setattr(settings, "max_media_upload_bytes", 128)
+        monkeypatch.setattr(settings, "max_upload_request_overhead_bytes", 64)
+        entry_res = await client.post(
+            f"/api/v1/meetings/{meeting_id}/materials",
+            headers={
+                **lin_headers,
+                "Content-Type": "multipart/form-data; boundary=boundary",
+                "Content-Length": "512",
+            },
+            content=_oversized_entry_stream(),
+        )
+        assert entry_res.status_code == 413
+        assert "体积上限" in entry_res.json()["detail"]
+        assert oversized_entry_read is False
+
+        # 4. chunked（无 Content-Length）超限在入口中间件流式拦截返回 413 且无残留文件
+        async def _chunked_oversized_stream():
+            yield b"--boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"big.mp3\"\r\n\r\n"
+            yield b"a" * 300
+            yield b"\r\n--boundary--\r\n"
+
+        chunked_res = await client.post(
+            f"/api/v1/meetings/{meeting_id}/materials",
+            headers={
+                **lin_headers,
+                "Content-Type": "multipart/form-data; boundary=boundary",
+            },
+            content=_chunked_oversized_stream(),
+        )
+        assert chunked_res.status_code == 413
+        assert [p for p in tmp_path.rglob("*") if p.is_file()] == []
+
+        # 5. Markdown 类型上限前置校验：头到达即按 10MB/自定义上限拒绝，不打开写入器落盘
+        monkeypatch.setattr(settings, "max_media_upload_bytes", 4096)
+        monkeypatch.setattr(settings, "max_markdown_upload_bytes", 16)
+        monkeypatch.setattr(settings, "max_upload_request_overhead_bytes", 128)
+
+        writer_opened = False
+        storage = app.dependency_overrides[get_storage_provider]()
+        orig_open = storage.open_upload_writer
+
+        def _spy_open_writer(*args, **kwargs):
+            nonlocal writer_opened
+            writer_opened = True
+            return orig_open(*args, **kwargs)
+
+        monkeypatch.setattr(storage, "open_upload_writer", _spy_open_writer)
+        md_oversize = await client.post(
+            f"/api/v1/meetings/{meeting_id}/materials",
+            headers=lin_headers,
+            files={"file": ("too-big.md", b"m" * 512, "text/markdown")},
+        )
+        assert md_oversize.status_code == 413
+        assert writer_opened is False
+        assert [p for p in tmp_path.rglob("*") if p.is_file()] == []
+    finally:
+        await client.delete(f"/api/v1/meetings/{meeting_id}", headers=lin_headers)

@@ -161,12 +161,7 @@ export function MinutesEditorView({
           <Save className="h-3.5 w-3.5" />
           {isSaving && submitMode === 'save' ? '保存中...' : '保存草稿'}
         </Button>
-        <Button
-          type="submit"
-          size="sm"
-          disabled={isBusy}
-          onClick={() => setSubmitMode('archive')}
-        >
+        <Button type="submit" size="sm" disabled={isBusy} onClick={() => setSubmitMode('archive')}>
           <Archive className="h-3.5 w-3.5" />
           {isBusy && submitMode === 'archive' ? '归档中...' : '保存并归档'}
         </Button>
@@ -250,10 +245,7 @@ export function MinutesEditorView({
                       )}
                     </td>
                     <td className="px-3 py-2">
-                      <Input
-                        placeholder="负责人"
-                        {...register(`action_items.${idx}.assignee`)}
-                      />
+                      <Input placeholder="负责人" {...register(`action_items.${idx}.assignee`)} />
                     </td>
                     <td className="px-3 py-2">
                       <Input

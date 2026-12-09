@@ -216,14 +216,30 @@ async def prepare_chat_context(
     payload: ChatStreamRequest,
     embedding_provider: EmbeddingProvider,
 ) -> tuple[list[RetrievedChunk], list[ChatSourceItem]]:
-    """流式输出前完成会议归属校验、空知识库短路判断、Query 向量化与 pgvector Top-K 检索"""
+    """流式输出前完成会议归属校验、空知识库短路判断、释放读事务后向量化与 pgvector Top-K 检索"""
     await verify_meeting_scope_ownership(db, user_id, payload.meeting_ids)
 
-    if not await _has_any_chunks_in_scope(db, user_id, payload.meeting_ids):
+    has_chunks = await _has_any_chunks_in_scope(db, user_id, payload.meeting_ids)
+    # 无论是否短路，均先结束只读事务并归还连接，避免等待外部 Embedding 期间占用连接池
+    await db.rollback()
+    if not has_chunks:
         return [], []
 
     try:
-        vectors = await embedding_provider.embed_texts([payload.query])
+        vectors = await asyncio.wait_for(
+            embedding_provider.embed_texts([payload.query]),
+            timeout=settings.chat_embedding_timeout_seconds,
+        )
+    except TimeoutError as exc:
+        logger.warning(
+            "提问向量化超时 (user_id=%s, timeout=%.1fs)",
+            user_id,
+            settings.chat_embedding_timeout_seconds,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="提问向量化超时，请稍后重试",
+        ) from exc
     except EmbeddingError as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
@@ -240,6 +256,8 @@ async def prepare_chat_context(
         meeting_ids=payload.meeting_ids,
         top_k=settings.chat_rag_top_k,
     )
+    # 检索完成后立即结束读事务归还连接
+    await db.rollback()
     return chunks, build_source_items(chunks)
 
 

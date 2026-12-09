@@ -1,11 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { http } from '@/lib/http'
 import { postSseStream } from '@/lib/sse'
-import type {
-  ChatMeetingScopeItem,
-  ChatSourceItem,
-  ChatStreamRequest,
-} from '@/types/chat'
+import type { ChatMeetingScopeItem, ChatSourceItem, ChatStreamRequest } from '@/types/chat'
 
 /** SSE 流式对话事件回调集合 */
 export interface StreamChatHandlers {
