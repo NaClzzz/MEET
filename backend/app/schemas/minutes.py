@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Any, Literal
 from uuid import uuid4
@@ -7,7 +8,39 @@ from pydantic import BaseModel, Field, field_validator
 # 会议纪要状态枚举字面量类型
 MinutesStatus = Literal["generating", "draft", "archived", "failed"]
 
-# OpenAI Structured Outputs 严格 JSON Schema（不含稳定 id，由后端落库前补齐）
+# 纪要生成实时阶段与终态枚举字面量类型
+MinutesGenerationStage = Literal[
+    "PREPARING_INPUT",
+    "GENERATING_DRAFT",
+    "DETERMINISTIC_CHECKING",
+    "SEMANTIC_REVIEWING",
+    "REWRITING_DRAFT",
+    "FINALIZING",
+    "COMPLETED",
+    "COMPLETED_WITH_WARNINGS",
+    "FAILED",
+]
+
+# 纪要双层自检终态结果枚举字面量类型
+MinutesQualityOutcome = Literal[
+    "COMPLETED_PASSED",
+    "COMPLETED_AFTER_RETRY",
+    "COMPLETED_WITH_WARNINGS",
+]
+
+# Critic 校验层级与严重级别枚举字面量类型
+CriticLayer = Literal["deterministic", "semantic"]
+CriticSeverity = Literal["error", "warning"]
+CriticTargetType = Literal["overview", "key_decision", "section", "action_item"]
+SemanticIssueCode = Literal["material_omission", "unsupported_claim", "citation_mismatch"]
+
+# 单条纪要项允许绑定的最大引用片段数
+MAX_CITATIONS_PER_ITEM = 3
+
+# 引用快照文本最大截断字符数
+CITATION_QUOTE_MAX_CHARS = 80
+
+# OpenAI Structured Outputs 严格 JSON Schema（模型仅输出 citation_segment_ids，后端真值回填元数据）
 MINUTES_JSON_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -17,7 +50,18 @@ MINUTES_JSON_SCHEMA: dict[str, Any] = {
                 "summary": {"type": "string"},
                 "key_decisions": {
                     "type": "array",
-                    "items": {"type": "string"},
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "text": {"type": "string"},
+                            "citation_segment_ids": {
+                                "type": "array",
+                                "items": {"type": "integer"},
+                            },
+                        },
+                        "required": ["text", "citation_segment_ids"],
+                        "additionalProperties": False,
+                    },
                 },
             },
             "required": ["summary", "key_decisions"],
@@ -31,8 +75,12 @@ MINUTES_JSON_SCHEMA: dict[str, Any] = {
                     "title": {"type": "string"},
                     "overview": {"type": "string"},
                     "detail": {"type": "string"},
+                    "citation_segment_ids": {
+                        "type": "array",
+                        "items": {"type": "integer"},
+                    },
                 },
-                "required": ["title", "overview", "detail"],
+                "required": ["title", "overview", "detail", "citation_segment_ids"],
                 "additionalProperties": False,
             },
         },
@@ -44,8 +92,12 @@ MINUTES_JSON_SCHEMA: dict[str, Any] = {
                     "title": {"type": "string"},
                     "assignee": {"type": ["string", "null"]},
                     "due_date": {"type": ["string", "null"]},
+                    "citation_segment_ids": {
+                        "type": "array",
+                        "items": {"type": "integer"},
+                    },
                 },
-                "required": ["title", "assignee", "due_date"],
+                "required": ["title", "assignee", "due_date", "citation_segment_ids"],
                 "additionalProperties": False,
             },
         },
@@ -53,6 +105,54 @@ MINUTES_JSON_SCHEMA: dict[str, Any] = {
     "required": ["overview", "sections", "action_items"],
     "additionalProperties": False,
 }
+
+# LLM 语义审阅 Structured Outputs 严格 JSON Schema（仅依据会议资料审查遗漏、幻觉与引用对齐）
+SEMANTIC_CRITIC_JSON_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "passed": {"type": "boolean"},
+        "issues": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "severity": {"type": "string", "enum": ["error", "warning"]},
+                    "code": {
+                        "type": "string",
+                        "enum": [
+                            "material_omission",
+                            "unsupported_claim",
+                            "citation_mismatch",
+                        ],
+                    },
+                    "target_type": {
+                        "type": "string",
+                        "enum": ["overview", "key_decision", "section", "action_item"],
+                    },
+                    "target_index": {"type": ["integer", "null"]},
+                    "message": {"type": "string"},
+                    "suggestion": {"type": "string"},
+                },
+                "required": [
+                    "severity",
+                    "code",
+                    "target_type",
+                    "target_index",
+                    "message",
+                    "suggestion",
+                ],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["passed", "issues"],
+    "additionalProperties": False,
+}
+
+
+def generate_decision_id() -> str:
+    """生成关键结论稳定短标识"""
+    return f"dec_{uuid4().hex[:8]}"
 
 
 def generate_section_id() -> str:
@@ -65,60 +165,177 @@ def generate_action_item_id() -> str:
     return f"act_{uuid4().hex[:8]}"
 
 
-class MinutesOverview(BaseModel):
-    """纪要总览结构（主题摘要与核心结论）"""
+class MinutesCitation(BaseModel):
+    """经后端数据库真值回填的纪要原文引用快照"""
+
+    segment_id: int
+    material_id: int
+    filename: str
+    source_type: Literal["transcript", "markdown"]
+    speaker: str | None = None
+    start_ms: int | None = None
+    end_ms: int | None = None
+    heading: str | None = None
+    quote: str = ""
+
+
+class GeneratedKeyDecision(BaseModel):
+    """LLM 输出的单条关键结论及其引用的原始片段 ID"""
+
+    text: str
+    citation_segment_ids: list[int] = Field(default_factory=list)
+
+
+class GeneratedMinutesOverview(BaseModel):
+    """LLM 输出的纪要总览结构（摘要与带引用的关键结论）"""
 
     summary: str = ""
-    key_decisions: list[str] = Field(default_factory=list)
+    key_decisions: list[GeneratedKeyDecision] = Field(default_factory=list)
 
 
 class GeneratedMinutesSection(BaseModel):
-    """LLM 输出的单条分块纪要结构（不含 id）"""
+    """LLM 输出的单条分块纪要结构（不含稳定 id）"""
 
     title: str
     overview: str = ""
     detail: str
+    citation_segment_ids: list[int] = Field(default_factory=list)
 
 
 class GeneratedActionItem(BaseModel):
-    """LLM 输出的单条待办事项结构（不含 id）"""
+    """LLM 输出的单条待办事项结构（不含稳定 id）"""
 
     title: str
     assignee: str | None = None
     due_date: str | None = None
+    citation_segment_ids: list[int] = Field(default_factory=list)
 
 
 class GeneratedMinutesPayload(BaseModel):
-    """LLM Structured Outputs 完整返回模型"""
+    """LLM Structured Outputs 完整纪要返回模型"""
 
-    overview: MinutesOverview
+    overview: GeneratedMinutesOverview
     sections: list[GeneratedMinutesSection] = Field(default_factory=list)
     action_items: list[GeneratedActionItem] = Field(default_factory=list)
 
 
+class SemanticReviewIssue(BaseModel):
+    """LLM 语义审阅输出的单条问题项"""
+
+    severity: CriticSeverity
+    code: SemanticIssueCode
+    target_type: CriticTargetType
+    target_index: int | None = None
+    message: str
+    suggestion: str = ""
+
+
+class SemanticReviewPayload(BaseModel):
+    """LLM 语义审阅 Structured Outputs 完整返回模型"""
+
+    passed: bool
+    issues: list[SemanticReviewIssue] = Field(default_factory=list)
+
+
+class CriticIssue(BaseModel):
+    """持久化至质量报告的标准化自检问题条目"""
+
+    layer: CriticLayer
+    severity: CriticSeverity
+    code: str
+    target_type: CriticTargetType
+    target_id: str | None = None
+    message: str
+
+
+class MinutesStageTimings(BaseModel):
+    """纪要生成闭环各核心阶段耗时（毫秒）"""
+
+    generate_ms: int = 0
+    deterministic_ms: int = 0
+    llm_critic_ms: int = 0
+    total_ms: int = 0
+
+
+class MinutesQualityReport(BaseModel):
+    """纪要双层 Critic 自检与防劣化择优的结构化可观测报告"""
+
+    outcome: MinutesQualityOutcome
+    critic_rounds: int
+    retry_count: int
+    critic_passed: bool
+    deterministic_passed: bool
+    semantic_passed: bool
+    exhausted: bool
+    selected_attempt: int
+    sanitized_invalid_citations: int = 0
+    self_consistency_corrected: bool = False
+    stage_timings_ms: MinutesStageTimings = Field(default_factory=MinutesStageTimings)
+    issues: list[CriticIssue] = Field(default_factory=list)
+
+
+class MinutesKeyDecisionItem(BaseModel):
+    """带稳定标识与原文引用的关键结论条目"""
+
+    id: str = Field(default_factory=generate_decision_id)
+    text: str
+    citations: list[MinutesCitation] = Field(default_factory=list)
+
+
+class MinutesOverview(BaseModel):
+    """纪要总览结构（主题摘要与结构化关键结论）"""
+
+    summary: str = ""
+    key_decisions: list[MinutesKeyDecisionItem] = Field(default_factory=list)
+
+
 class MinutesSectionItem(BaseModel):
-    """带稳定标识的分块纪要条目"""
+    """带稳定标识与原文引用的分块纪要条目"""
 
     id: str
     title: str
     overview: str = ""
     detail: str
+    citations: list[MinutesCitation] = Field(default_factory=list)
 
 
 class MinutesActionItem(BaseModel):
-    """带稳定标识的待办事项条目"""
+    """带稳定标识与原文引用的待办事项条目"""
 
     id: str
     title: str
     assignee: str | None = None
     due_date: str | None = None
+    citations: list[MinutesCitation] = Field(default_factory=list)
+
+
+class MinutesKeyDecisionUpdateItem(BaseModel):
+    """草稿编辑提交的单条关键结论校验模型（保留既有引用，缺失 id 自动补齐）"""
+
+    id: str = Field(default_factory=generate_decision_id)
+    text: str
+    citations: list[MinutesCitation] = Field(default_factory=list)
+
+    @field_validator("id", mode="before")
+    @classmethod
+    def normalize_id(cls, value: str | None) -> str:
+        """保留已有稳定标识，缺失或空白时自动生成"""
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        return generate_decision_id()
+
+    @field_validator("text")
+    @classmethod
+    def normalize_text(cls, value: str) -> str:
+        """清理关键结论首尾空白"""
+        return value.strip()
 
 
 class MinutesOverviewUpdate(BaseModel):
-    """编辑提交的纪要总览校验模型（summary 必填，自动剔除空白结论行）"""
+    """编辑提交的纪要总览校验模型（summary 必填，自动剔除空白结论行并兼容旧版字符串输入）"""
 
     summary: str
-    key_decisions: list[str] = Field(default_factory=list)
+    key_decisions: list[MinutesKeyDecisionUpdateItem] = Field(default_factory=list)
 
     @field_validator("summary")
     @classmethod
@@ -129,11 +346,35 @@ class MinutesOverviewUpdate(BaseModel):
             raise ValueError("主题摘要不能为空")
         return cleaned
 
-    @field_validator("key_decisions")
+    @field_validator("key_decisions", mode="before")
     @classmethod
-    def normalize_key_decisions(cls, value: list[str]) -> list[str]:
-        """自动去除每条结论首尾空白并剔除空白行"""
-        return [item.strip() for item in value if item and item.strip()]
+    def normalize_key_decisions(cls, value: Any) -> list[dict[str, Any]]:
+        """兼容字符串与结构化条目输入，自动剔除空白结论行"""
+        if not value:
+            return []
+        normalized: list[dict[str, Any]] = []
+        for item in value:
+            if isinstance(item, str):
+                cleaned = item.strip()
+                if cleaned:
+                    normalized.append(
+                        {"id": generate_decision_id(), "text": cleaned, "citations": []}
+                    )
+            elif isinstance(item, MinutesKeyDecisionUpdateItem):
+                cleaned = item.text.strip()
+                if cleaned:
+                    normalized.append(item.model_dump())
+            elif isinstance(item, Mapping):
+                cleaned = str(item.get("text") or "").strip()
+                if cleaned:
+                    normalized.append(
+                        {
+                            "id": item.get("id") or generate_decision_id(),
+                            "text": cleaned,
+                            "citations": list(item.get("citations") or []),
+                        }
+                    )
+        return normalized
 
 
 class MinutesSectionUpdateItem(BaseModel):
@@ -143,6 +384,7 @@ class MinutesSectionUpdateItem(BaseModel):
     title: str
     overview: str = ""
     detail: str
+    citations: list[MinutesCitation] = Field(default_factory=list)
 
     @field_validator("id", mode="before")
     @classmethod
@@ -184,6 +426,7 @@ class MinutesActionItemUpdate(BaseModel):
     title: str
     assignee: str | None = None
     due_date: str | None = None
+    citations: list[MinutesCitation] = Field(default_factory=list)
 
     @field_validator("id", mode="before")
     @classmethod
@@ -232,42 +475,178 @@ class MeetingMinutesResponse(BaseModel):
     id: int
     meeting_id: int
     status: MinutesStatus
+    generation_stage: MinutesGenerationStage | None = None
     source_material_ids: list[int]
     overview: MinutesOverview
     sections: list[MinutesSectionItem]
     action_items: list[MinutesActionItem]
+    quality_report: MinutesQualityReport | None = None
     error_message: str | None = None
     archived_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
 
 
+def build_citation_from_segment(
+    segment: Mapping[str, Any],
+    quote_max_chars: int = CITATION_QUOTE_MAX_CHARS,
+) -> MinutesCitation:
+    """根据数据库原子片段真值构造标准化原文引用快照"""
+    raw_text = " ".join(str(segment["text"]).split())
+    quote = (
+        raw_text
+        if len(raw_text) <= quote_max_chars
+        else f"{raw_text[:quote_max_chars].rstrip()}…"
+    )
+    return MinutesCitation(
+        segment_id=int(segment["segment_id"]),
+        material_id=int(segment["material_id"]),
+        filename=str(segment["filename"]),
+        source_type=segment["source_type"],
+        speaker=segment.get("speaker"),
+        start_ms=segment.get("start_ms"),
+        end_ms=segment.get("end_ms"),
+        heading=segment.get("heading"),
+        quote=quote,
+    )
+
+
+def normalize_stored_citations(raw_citations: Any) -> list[MinutesCitation]:
+    """容错解析 JSONB 中持久化的引用列表（忽略损坏条目并按 segment_id 去重）"""
+    if not isinstance(raw_citations, list):
+        return []
+    result: list[MinutesCitation] = []
+    seen_ids: set[int] = set()
+    for item in raw_citations:
+        try:
+            citation = (
+                item
+                if isinstance(item, MinutesCitation)
+                else MinutesCitation.model_validate(item)
+            )
+        except Exception:
+            continue
+        if citation.segment_id in seen_ids:
+            continue
+        seen_ids.add(citation.segment_id)
+        result.append(citation)
+        if len(result) >= MAX_CITATIONS_PER_ITEM:
+            break
+    return result
+
+
+def normalize_stored_key_decisions(raw_decisions: Any) -> list[MinutesKeyDecisionItem]:
+    """向后兼容解析持久化关键结论（同时支持旧版 string[] 与新版结构化对象数组）"""
+    if not isinstance(raw_decisions, list):
+        return []
+    items: list[MinutesKeyDecisionItem] = []
+    for idx, entry in enumerate(raw_decisions):
+        if isinstance(entry, str):
+            text = entry.strip()
+            if text:
+                items.append(
+                    MinutesKeyDecisionItem(
+                        id=f"dec_legacy_{idx + 1}",
+                        text=text,
+                        citations=[],
+                    )
+                )
+        elif isinstance(entry, Mapping):
+            text = str(entry.get("text") or "").strip()
+            if not text:
+                continue
+            raw_id = str(entry.get("id") or "").strip()
+            items.append(
+                MinutesKeyDecisionItem(
+                    id=raw_id or f"dec_legacy_{idx + 1}",
+                    text=text,
+                    citations=normalize_stored_citations(entry.get("citations")),
+                )
+            )
+    return items
+
+
+def hydrate_citation_ids(
+    citation_ids: list[int],
+    valid_segment_map: Mapping[int, Mapping[str, Any]],
+    max_items: int = MAX_CITATIONS_PER_ITEM,
+) -> tuple[list[MinutesCitation], int]:
+    """基于真值片段表过滤非法引用、去重截断并回填引用快照，同时返回剔除的非法 ID 数量"""
+    hydrated: list[MinutesCitation] = []
+    seen_ids: set[int] = set()
+    invalid_count = 0
+
+    for seg_id in citation_ids:
+        if seg_id not in valid_segment_map:
+            invalid_count += 1
+            continue
+        if seg_id in seen_ids:
+            continue
+        seen_ids.add(seg_id)
+        if len(hydrated) < max_items:
+            hydrated.append(build_citation_from_segment(valid_segment_map[seg_id]))
+
+    return hydrated, invalid_count
+
+
 def attach_stable_ids(
     generated: GeneratedMinutesPayload,
-) -> tuple[MinutesOverview, list[MinutesSectionItem], list[MinutesActionItem]]:
-    """清洗 LLM 结构化输出并为分块与待办补齐稳定短标识"""
+    valid_segment_map: Mapping[int, Mapping[str, Any]] | None = None,
+) -> tuple[MinutesOverview, list[MinutesSectionItem], list[MinutesActionItem], int]:
+    """清洗 LLM 结构化输出、补齐稳定短标识并按真值片段表回填原文引用快照"""
+    segment_map = valid_segment_map or {}
+    total_invalid = 0
+
+    decisions: list[MinutesKeyDecisionItem] = []
+    for dec in generated.overview.key_decisions:
+        cleaned_text = dec.text.strip()
+        if not cleaned_text:
+            continue
+        citations, invalid_cnt = hydrate_citation_ids(dec.citation_segment_ids, segment_map)
+        total_invalid += invalid_cnt
+        decisions.append(
+            MinutesKeyDecisionItem(
+                id=generate_decision_id(),
+                text=cleaned_text,
+                citations=citations,
+            )
+        )
+
     overview = MinutesOverview(
         summary=generated.overview.summary.strip(),
-        key_decisions=[d.strip() for d in generated.overview.key_decisions if d and d.strip()],
+        key_decisions=decisions,
     )
-    sections = [
-        MinutesSectionItem(
-            id=generate_section_id(),
-            title=sec.title.strip(),
-            overview=sec.overview.strip(),
-            detail=sec.detail.strip(),
+
+    sections: list[MinutesSectionItem] = []
+    for sec in generated.sections:
+        if not sec.title.strip() or not sec.detail.strip():
+            continue
+        citations, invalid_cnt = hydrate_citation_ids(sec.citation_segment_ids, segment_map)
+        total_invalid += invalid_cnt
+        sections.append(
+            MinutesSectionItem(
+                id=generate_section_id(),
+                title=sec.title.strip(),
+                overview=sec.overview.strip(),
+                detail=sec.detail.strip(),
+                citations=citations,
+            )
         )
-        for sec in generated.sections
-        if sec.title.strip() and sec.detail.strip()
-    ]
-    action_items = [
-        MinutesActionItem(
-            id=generate_action_item_id(),
-            title=item.title.strip(),
-            assignee=(item.assignee.strip() or None) if item.assignee else None,
-            due_date=(item.due_date.strip() or None) if item.due_date else None,
+
+    action_items: list[MinutesActionItem] = []
+    for item in generated.action_items:
+        if not item.title.strip():
+            continue
+        citations, invalid_cnt = hydrate_citation_ids(item.citation_segment_ids, segment_map)
+        total_invalid += invalid_cnt
+        action_items.append(
+            MinutesActionItem(
+                id=generate_action_item_id(),
+                title=item.title.strip(),
+                assignee=(item.assignee.strip() or None) if item.assignee else None,
+                due_date=(item.due_date.strip() or None) if item.due_date else None,
+                citations=citations,
+            )
         )
-        for item in generated.action_items
-        if item.title.strip()
-    ]
-    return overview, sections, action_items
+
+    return overview, sections, action_items, total_invalid

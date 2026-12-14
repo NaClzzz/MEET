@@ -4,7 +4,8 @@ import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Separator } from '@/components/ui/separator'
-import type { MeetingMinutesDetail } from '@/types/meeting'
+import { MinutesCitationChips } from '@/features/meetings/minutes/MinutesCitationChips'
+import type { MeetingMinutesDetail, MinutesCitation } from '@/types/meeting'
 
 /** 分块详情定位缓动时长（毫秒） */
 const SCROLL_DURATION_MS = 500
@@ -15,6 +16,8 @@ const SCROLL_OFFSET_PX = 16
 /** 纪要清爽阅读视图属性 */
 interface MinutesReadViewProps {
   minutes: MeetingMinutesDetail
+  activeSegmentId: number | null
+  onSelectCitation: (citation: MinutesCitation) => void
 }
 
 /** 将序号格式化为两位展示编号（如 01、02） */
@@ -38,8 +41,12 @@ function findScrollContainer(element: HTMLElement): HTMLElement | null {
   return null
 }
 
-/** 会议纪要四段式文档阅读视图（先总览速读，后分块详述） */
-export function MinutesReadView({ minutes }: MinutesReadViewProps) {
+/** 会议纪要四段式文档阅读视图（先总览速读，后分块详述，支持三类条目点击溯源） */
+export function MinutesReadView({
+  minutes,
+  activeSegmentId,
+  onSelectCitation,
+}: MinutesReadViewProps) {
   const { overview, sections, action_items: actionItems } = minutes
   const scrollFrameRef = useRef<number | null>(null)
 
@@ -109,15 +116,23 @@ export function MinutesReadView({ minutes }: MinutesReadViewProps) {
         </p>
       </section>
 
-      {/* 2. 关键结论 */}
+      {/* 2. 关键结论（支持原文引用角标） */}
       {overview.key_decisions.length > 0 && (
         <>
           <Separator />
           <section className="flex flex-col gap-3">
             <h2 className="text-lg font-semibold tracking-tight">关键结论</h2>
             <ul className="flex flex-col gap-2 pl-5 text-[15px] leading-7 list-disc text-foreground/90">
-              {overview.key_decisions.map((decision, idx) => (
-                <li key={`${idx}-${decision.slice(0, 16)}`}>{decision}</li>
+              {overview.key_decisions.map((decision) => (
+                <li key={decision.id}>
+                  <span>{decision.text}</span>
+                  <MinutesCitationChips
+                    citations={decision.citations}
+                    activeSegmentId={activeSegmentId}
+                    onSelect={onSelectCitation}
+                    className="ml-2"
+                  />
+                </li>
               ))}
             </ul>
           </section>
@@ -168,7 +183,7 @@ export function MinutesReadView({ minutes }: MinutesReadViewProps) {
         </>
       )}
 
-      {/* 4. 待办事项（轻量表格） */}
+      {/* 4. 待办事项（轻量表格，支持原文引用角标） */}
       <Separator />
       <section className="flex flex-col gap-3">
         <h2 className="text-lg font-semibold tracking-tight">待办事项</h2>
@@ -182,14 +197,23 @@ export function MinutesReadView({ minutes }: MinutesReadViewProps) {
               <thead className="border-b bg-muted/40 text-xs text-muted-foreground">
                 <tr>
                   <th className="px-3.5 py-2.5 font-medium">事项</th>
-                  <th className="w-36 px-3.5 py-2.5 font-medium">负责人</th>
-                  <th className="w-40 px-3.5 py-2.5 font-medium">截止时间</th>
+                  <th className="w-28 px-3.5 py-2.5 font-medium">负责人</th>
+                  <th className="w-32 px-3.5 py-2.5 font-medium">截止时间</th>
                 </tr>
               </thead>
               <tbody className="divide-y">
                 {actionItems.map((item) => (
                   <tr key={item.id} className="hover:bg-muted/20">
-                    <td className="px-3.5 py-2.5">{item.title}</td>
+                    <td className="px-3.5 py-2.5">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <span>{item.title}</span>
+                        <MinutesCitationChips
+                          citations={item.citations}
+                          activeSegmentId={activeSegmentId}
+                          onSelect={onSelectCitation}
+                        />
+                      </div>
+                    </td>
                     <td className="px-3.5 py-2.5 text-muted-foreground">{item.assignee || '-'}</td>
                     <td className="px-3.5 py-2.5 text-muted-foreground">{item.due_date || '-'}</td>
                   </tr>
@@ -200,7 +224,7 @@ export function MinutesReadView({ minutes }: MinutesReadViewProps) {
         )}
       </section>
 
-      {/* 5. 分块纪要详情（无 Card，类 Markdown 干净排版） */}
+      {/* 5. 分块纪要详情（无 Card，类 Markdown 干净排版，标题旁展示代表性引用角标） */}
       {sections.length > 0 && (
         <>
           <Separator />
@@ -213,11 +237,16 @@ export function MinutesReadView({ minutes }: MinutesReadViewProps) {
                   id={`minutes-section-${section.id}`}
                   className="flex scroll-mt-4 flex-col gap-3"
                 >
-                  <h3 className="flex items-center gap-2 text-[15px] font-semibold">
+                  <h3 className="flex flex-wrap items-center gap-2 text-[15px] font-semibold">
                     <span className="font-mono text-xs font-medium text-muted-foreground">
                       {formatSectionNumber(idx)}
                     </span>
                     <span>{section.title}</span>
+                    <MinutesCitationChips
+                      citations={section.citations}
+                      activeSegmentId={activeSegmentId}
+                      onSelect={onSelectCitation}
+                    />
                   </h3>
 
                   {section.overview && (

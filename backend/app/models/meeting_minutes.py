@@ -31,7 +31,7 @@ class MeetingMinutes(Base):
         default=list,
     )
     summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
-    key_decisions: Mapped[list[str]] = mapped_column(
+    key_decisions: Mapped[list[Any]] = mapped_column(
         JSONB,
         nullable=False,
         default=list,
@@ -47,6 +47,8 @@ class MeetingMinutes(Base):
         default=list,
     )
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    generation_stage: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    quality_report: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

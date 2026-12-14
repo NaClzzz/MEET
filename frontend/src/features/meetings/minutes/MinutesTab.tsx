@@ -1,4 +1,4 @@
-import { AlertCircle, RefreshCw, Sparkles } from 'lucide-react'
+import { AlertCircle, Loader2, RefreshCw, Sparkles } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -9,6 +9,7 @@ import { MinutesEditorView } from '@/features/meetings/minutes/MinutesEditorView
 import { MinutesGenerateDialog } from '@/features/meetings/minutes/MinutesGenerateDialog'
 import { MinutesMaterialSelector } from '@/features/meetings/minutes/MinutesMaterialSelector'
 import { MinutesReadView } from '@/features/meetings/minutes/MinutesReadView'
+import { MinutesSourcePanel } from '@/features/meetings/minutes/MinutesSourcePanel'
 import { MinutesToolbar } from '@/features/meetings/minutes/MinutesToolbar'
 import {
   extractApiErrorMessage,
@@ -20,7 +21,7 @@ import {
   useUnarchiveMinutesMutation,
   useUpdateMinutesMutation,
 } from '@/features/meetings/minutes/api'
-import type { MinutesUpdateInput } from '@/types/meeting'
+import type { MinutesCitation, MinutesGenerationStage, MinutesUpdateInput } from '@/types/meeting'
 
 /** 会议纪要 Tab 属性 */
 interface MinutesTabProps {
@@ -29,10 +30,30 @@ interface MinutesTabProps {
   onOpenTranscriptions: () => void
 }
 
-/** 纪要生成中骨架屏占位（呼应四段式文档布局） */
-function MinutesGeneratingSkeleton() {
+/** 纪要生成实时阶段中文文案映射 */
+const GENERATION_STAGE_LABELS: Record<MinutesGenerationStage, string> = {
+  PREPARING_INPUT: '准备会议资料',
+  GENERATING_DRAFT: '生成纪要初稿',
+  DETERMINISTIC_CHECKING: '校验引用与结构',
+  SEMANTIC_REVIEWING: '语义自检核对',
+  REWRITING_DRAFT: '定向修正草稿',
+  FINALIZING: '固化引用入库',
+  COMPLETED: '生成完成',
+  COMPLETED_WITH_WARNINGS: '生成完成',
+  FAILED: '生成失败',
+}
+
+/** 纪要生成中骨架屏占位（展示当前实时生成阶段并呼应四段式文档布局） */
+function MinutesGeneratingSkeleton({ stage }: { stage: MinutesGenerationStage | null }) {
+  const stageLabel = stage ? GENERATION_STAGE_LABELS[stage] : '正在生成会议纪要'
+
   return (
     <div className="flex flex-col gap-7 pt-2">
+      <div className="flex items-center gap-2 text-sm text-muted-foreground">
+        <Loader2 className="h-4 w-4 animate-spin text-primary" />
+        <span>{stageLabel}</span>
+      </div>
+
       <div className="flex flex-col gap-2.5">
         <Skeleton className="h-5 w-24" />
         <Skeleton className="h-4 w-full" />
@@ -65,7 +86,7 @@ function MinutesGeneratingSkeleton() {
   )
 }
 
-/** 会议工作台 Tab 4：会议纪要生成、阅读、条目编辑与归档 */
+/** 会议工作台 Tab 4：左文档右溯源双栏布局、实时阶段轮询、条目编辑与归档 */
 export function MinutesTab({ meetingId, onOpenMaterials, onOpenTranscriptions }: MinutesTabProps) {
   const materialsQuery = useMaterialsQuery(meetingId)
   const minutesQuery = useMinutesQuery(meetingId)
@@ -79,6 +100,7 @@ export function MinutesTab({ meetingId, onOpenMaterials, onOpenTranscriptions }:
   const [regenerateOpen, setRegenerateOpen] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const [customSelection, setCustomSelection] = useState<number[] | null>(null)
+  const [activeCitation, setActiveCitation] = useState<MinutesCitation | null>(null)
 
   const materials = useMemo(() => materialsQuery.data ?? [], [materialsQuery.data])
   const readyMaterials = useMemo(() => getReadyMaterials(materials), [materials])
@@ -97,6 +119,7 @@ export function MinutesTab({ meetingId, onOpenMaterials, onOpenTranscriptions }:
     setActionError(null)
     try {
       setIsEditing(false)
+      setActiveCitation(null)
       await generateMutation.mutateAsync({ material_ids: materialIds })
     } catch (error) {
       setActionError(await extractApiErrorMessage(error, '发起纪要生成失败，请稍后重试'))
@@ -151,6 +174,7 @@ export function MinutesTab({ meetingId, onOpenMaterials, onOpenTranscriptions }:
     setActionError(null)
     try {
       setIsEditing(false)
+      setActiveCitation(null)
       await deleteMutation.mutateAsync()
     } catch (error) {
       setActionError(await extractApiErrorMessage(error, '删除纪要失败，请稍后重试'))
@@ -159,7 +183,9 @@ export function MinutesTab({ meetingId, onOpenMaterials, onOpenTranscriptions }:
 
   if (minutesQuery.isLoading || materialsQuery.isLoading) {
     return (
-      <div className="py-12 text-center text-sm text-muted-foreground">正在加载会议纪要...</div>
+      <div className="flex-1 overflow-y-auto p-6">
+        <div className="py-12 text-center text-sm text-muted-foreground">正在加载会议纪要...</div>
+      </div>
     )
   }
 
@@ -167,53 +193,58 @@ export function MinutesTab({ meetingId, onOpenMaterials, onOpenTranscriptions }:
   if (!minutes) {
     if (readyMaterials.length === 0) {
       return (
-        <div className="mx-auto flex max-w-2xl flex-col items-center gap-4 rounded-lg border border-dashed px-6 py-12 text-center">
-          <p className="text-sm text-muted-foreground">暂无已就绪的会议资料</p>
-          <div className="flex items-center gap-2">
-            <Button type="button" variant="outline" size="sm" onClick={onOpenMaterials}>
-              前往资料管理
-            </Button>
-            <Button type="button" variant="outline" size="sm" onClick={onOpenTranscriptions}>
-              前往转写任务
-            </Button>
+        <div className="flex-1 overflow-y-auto p-6">
+          <div className="mx-auto flex max-w-2xl flex-col items-center gap-4 rounded-lg border border-dashed px-6 py-12 text-center">
+            <p className="text-sm text-muted-foreground">暂无已就绪的会议资料</p>
+            <div className="flex items-center gap-2">
+              <Button type="button" variant="outline" size="sm" onClick={onOpenMaterials}>
+                前往资料管理
+              </Button>
+              <Button type="button" variant="outline" size="sm" onClick={onOpenTranscriptions}>
+                前往转写任务
+              </Button>
+            </div>
           </div>
         </div>
       )
     }
 
     return (
-      <div className="mx-auto max-w-2xl">
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">选择资料生成会议纪要</CardTitle>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-4">
-            <MinutesMaterialSelector
-              readyMaterials={readyMaterials}
-              selectedIds={selectedIds}
-              onChange={setCustomSelection}
-            />
-            {actionError && <p className="text-xs text-destructive">{actionError}</p>}
-            <div className="flex justify-end">
-              <Button
-                type="button"
-                disabled={selectedIds.length === 0 || generateMutation.isPending}
-                onClick={() => void handleGenerate(selectedIds)}
-              >
-                <Sparkles className="h-4 w-4" />
-                {generateMutation.isPending ? '正在提交...' : '生成纪要'}
-              </Button>
-            </div>
-          </CardContent>
-        </Card>
+      <div className="flex-1 overflow-y-auto p-6">
+        <div className="mx-auto max-w-2xl">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">选择资料生成会议纪要</CardTitle>
+            </CardHeader>
+            <CardContent className="flex flex-col gap-4">
+              <MinutesMaterialSelector
+                readyMaterials={readyMaterials}
+                selectedIds={selectedIds}
+                onChange={setCustomSelection}
+              />
+              {actionError && <p className="text-xs text-destructive">{actionError}</p>}
+              <div className="flex justify-end">
+                <Button
+                  type="button"
+                  disabled={selectedIds.length === 0 || generateMutation.isPending}
+                  onClick={() => void handleGenerate(selectedIds)}
+                >
+                  <Sparkles className="h-4 w-4" />
+                  {generateMutation.isPending ? '正在提交...' : '生成纪要'}
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
       </div>
     )
   }
 
   const editingActive = isEditing && minutes.status === 'draft'
+  const showDualPane = minutes.status === 'draft' || minutes.status === 'archived'
 
   return (
-    <div className="mx-auto flex max-w-4xl flex-col gap-6">
+    <div className="flex min-h-0 flex-1 flex-col">
       <MinutesToolbar
         minutes={minutes}
         materials={materials}
@@ -234,47 +265,80 @@ export function MinutesTab({ meetingId, onOpenMaterials, onOpenTranscriptions }:
         onDelete={handleDelete}
       />
 
-      {actionError && <div className="text-xs text-destructive">{actionError}</div>}
+      {showDualPane ? (
+        <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+          {/* 左栏：纪要正文左靠并独立滚动 */}
+          <div className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
+            <div className="flex max-w-3xl flex-col gap-5">
+              {actionError && <div className="text-xs text-destructive">{actionError}</div>}
 
-      {minutes.status === 'generating' && <MinutesGeneratingSkeleton />}
-
-      {minutes.status === 'failed' && (
-        <Card>
-          <CardContent className="flex flex-col items-start gap-4 py-2">
-            <div className="flex items-start gap-2.5 text-sm text-destructive">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>{minutes.error_message || '纪要生成失败，请重试'}</span>
+              {editingActive ? (
+                <MinutesEditorView
+                  key={`${minutes.id}-${minutes.updated_at}`}
+                  minutes={minutes}
+                  isSaving={updateMutation.isPending}
+                  isArchiving={archiveMutation.isPending}
+                  onCancel={() => {
+                    setActionError(null)
+                    setIsEditing(false)
+                  }}
+                  onSaveDraft={handleSaveDraft}
+                  onSaveAndArchive={handleSaveAndArchive}
+                />
+              ) : (
+                <MinutesReadView
+                  minutes={minutes}
+                  activeSegmentId={activeCitation?.segment_id ?? null}
+                  onSelectCitation={setActiveCitation}
+                />
+              )}
             </div>
-            <Button
-              type="button"
-              size="sm"
-              disabled={readyMaterials.length === 0}
-              onClick={() => setRegenerateOpen(true)}
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              重新生成
-            </Button>
-          </CardContent>
-        </Card>
-      )}
+          </div>
 
-      {(minutes.status === 'draft' || minutes.status === 'archived') &&
-        (editingActive ? (
-          <MinutesEditorView
-            key={`${minutes.id}-${minutes.updated_at}`}
-            minutes={minutes}
-            isSaving={updateMutation.isPending}
-            isArchiving={archiveMutation.isPending}
-            onCancel={() => {
-              setActionError(null)
-              setIsEditing(false)
-            }}
-            onSaveDraft={handleSaveDraft}
-            onSaveAndArchive={handleSaveAndArchive}
-          />
-        ) : (
-          <MinutesReadView minutes={minutes} />
-        ))}
+          {/* 右栏：独立滚动协同/溯源栏（上槽预留后续 Agent 自然语言修订，下区展示原文溯源） */}
+          <aside className="flex min-h-[260px] shrink-0 flex-col border-t lg:min-h-0 lg:w-[380px] lg:border-t-0 lg:border-l xl:w-[420px]">
+            <div data-slot="minutes-agent-revision-slot" className="shrink-0" />
+            <MinutesSourcePanel
+              meetingId={meetingId}
+              materials={materials}
+              sourceMaterialIds={minutes.source_material_ids}
+              activeCitation={activeCitation}
+              onClearActiveCitation={() => setActiveCitation(null)}
+              onOpenTranscriptions={onOpenTranscriptions}
+            />
+          </aside>
+        </div>
+      ) : (
+        <div className="min-h-0 flex-1 overflow-y-auto p-6">
+          <div className="mx-auto flex max-w-4xl flex-col gap-6">
+            {actionError && <div className="text-xs text-destructive">{actionError}</div>}
+
+            {minutes.status === 'generating' && (
+              <MinutesGeneratingSkeleton stage={minutes.generation_stage} />
+            )}
+
+            {minutes.status === 'failed' && (
+              <Card>
+                <CardContent className="flex flex-col items-start gap-4 py-2">
+                  <div className="flex items-start gap-2.5 text-sm text-destructive">
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                    <span>{minutes.error_message || '纪要生成失败，请重试'}</span>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={readyMaterials.length === 0}
+                    onClick={() => setRegenerateOpen(true)}
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    重新生成
+                  </Button>
+                </CardContent>
+              </Card>
+            )}
+          </div>
+        </div>
+      )}
 
       <MinutesGenerateDialog
         open={regenerateOpen}

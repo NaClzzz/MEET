@@ -226,7 +226,7 @@ function MeetingsWorkbench() {
             <TranscriptionsTab key={activeMeeting.id} meetingId={activeMeeting.id} />
           </TabsContent>
 
-          <TabsContent value="minutes" className="min-h-0 flex-1 overflow-y-auto p-6">
+          <TabsContent value="minutes" className="flex min-h-0 flex-1 flex-col overflow-hidden p-0">
             <MinutesTab
               key={activeMeeting.id}
               meetingId={activeMeeting.id}

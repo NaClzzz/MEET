@@ -119,10 +119,82 @@ export interface SegmentPatchInput {
 /** 会议纪要状态枚举 */
 export type MinutesStatus = 'generating' | 'draft' | 'archived' | 'failed'
 
+/** 纪要生成实时阶段与终态枚举 */
+export type MinutesGenerationStage =
+  | 'PREPARING_INPUT'
+  | 'GENERATING_DRAFT'
+  | 'DETERMINISTIC_CHECKING'
+  | 'SEMANTIC_REVIEWING'
+  | 'REWRITING_DRAFT'
+  | 'FINALIZING'
+  | 'COMPLETED'
+  | 'COMPLETED_WITH_WARNINGS'
+  | 'FAILED'
+
+/** 纪要双层自检终态结果枚举 */
+export type MinutesQualityOutcome =
+  | 'COMPLETED_PASSED'
+  | 'COMPLETED_AFTER_RETRY'
+  | 'COMPLETED_WITH_WARNINGS'
+
+/** 纪要原文引用快照数据结构 */
+export interface MinutesCitation {
+  segment_id: number
+  material_id: number
+  filename: string
+  source_type: SegmentSourceType
+  speaker: string | null
+  start_ms: number | null
+  end_ms: number | null
+  heading: string | null
+  quote: string
+}
+
+/** 自检质量报告单条问题记录 */
+export interface MinutesCriticIssue {
+  layer: 'deterministic' | 'semantic'
+  severity: 'error' | 'warning'
+  code: string
+  target_type: 'overview' | 'key_decision' | 'section' | 'action_item'
+  target_id: string | null
+  message: string
+}
+
+/** 纪要生成闭环各阶段耗时统计（毫秒） */
+export interface MinutesStageTimings {
+  generate_ms: number
+  deterministic_ms: number
+  llm_critic_ms: number
+  total_ms: number
+}
+
+/** 纪要双层 Critic 自检质量报告 */
+export interface MinutesQualityReport {
+  outcome: MinutesQualityOutcome
+  critic_rounds: number
+  retry_count: number
+  critic_passed: boolean
+  deterministic_passed: boolean
+  semantic_passed: boolean
+  exhausted: boolean
+  selected_attempt: number
+  sanitized_invalid_citations: number
+  self_consistency_corrected: boolean
+  stage_timings_ms: MinutesStageTimings
+  issues: MinutesCriticIssue[]
+}
+
+/** 结构化关键结论单条数据结构 */
+export interface MinutesKeyDecisionItem {
+  id: string
+  text: string
+  citations: MinutesCitation[]
+}
+
 /** 纪要总览数据结构 */
 export interface MinutesOverview {
   summary: string
-  key_decisions: string[]
+  key_decisions: MinutesKeyDecisionItem[]
 }
 
 /** 分块纪要单条数据结构 */
@@ -131,6 +203,7 @@ export interface MinutesSectionItem {
   title: string
   overview: string
   detail: string
+  citations: MinutesCitation[]
 }
 
 /** 纪要待办事项单条数据结构 */
@@ -139,6 +212,7 @@ export interface MinutesActionItem {
   title: string
   assignee: string | null
   due_date: string | null
+  citations: MinutesCitation[]
 }
 
 /** 会议纪要详情响应数据结构 */
@@ -146,10 +220,12 @@ export interface MeetingMinutesDetail {
   id: number
   meeting_id: number
   status: MinutesStatus
+  generation_stage: MinutesGenerationStage | null
   source_material_ids: number[]
   overview: MinutesOverview
   sections: MinutesSectionItem[]
   action_items: MinutesActionItem[]
+  quality_report: MinutesQualityReport | null
   error_message: string | null
   archived_at: string | null
   created_at: string
@@ -163,17 +239,26 @@ export interface MinutesGenerateInput {
 
 /** 草稿编辑保存纪要请求体 */
 export interface MinutesUpdateInput {
-  overview: MinutesOverview
+  overview: {
+    summary: string
+    key_decisions: Array<{
+      id?: string
+      text: string
+      citations?: MinutesCitation[]
+    }>
+  }
   sections: Array<{
     id?: string
     title: string
     overview: string
     detail: string
+    citations?: MinutesCitation[]
   }>
   action_items: Array<{
     id?: string
     title: string
     assignee: string | null
     due_date: string | null
+    citations?: MinutesCitation[]
   }>
 }

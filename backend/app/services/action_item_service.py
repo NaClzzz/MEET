@@ -86,6 +86,7 @@ async def create_action_item(
             "title": payload.title,
             "assignee": payload.assignee,
             "due_date": payload.due_date,
+            "citations": [],
         }
     )
     minutes.action_items_draft = existing_draft

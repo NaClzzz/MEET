@@ -11,11 +11,17 @@ from openai import AsyncOpenAI
 from app.core.config import settings
 from app.schemas.minutes import (
     MINUTES_JSON_SCHEMA,
+    SEMANTIC_CRITIC_JSON_SCHEMA,
     GeneratedActionItem,
+    GeneratedKeyDecision,
+    GeneratedMinutesOverview,
     GeneratedMinutesPayload,
     GeneratedMinutesSection,
-    MinutesOverview,
+    SemanticReviewPayload,
 )
+
+# 提取 Prompt 中 [S{segment_id}] 标记的正则表达式
+_SEGMENT_TAG_RE = re.compile(r"\[S(\d+)\b")
 
 
 class LLMError(RuntimeError):
@@ -36,7 +42,7 @@ def _strip_json_code_fence(raw: str) -> str:
 
 
 class LLMProvider(ABC):
-    """结构化纪要生成与流式对话 LLM 抽象提供器"""
+    """结构化纪要生成、语义自检与流式对话 LLM 抽象提供器"""
 
     @abstractmethod
     async def generate_structured_minutes(
@@ -45,6 +51,14 @@ class LLMProvider(ABC):
         user_prompt: str,
     ) -> GeneratedMinutesPayload:
         """调用大模型生成符合结构化契约的会议纪要"""
+
+    @abstractmethod
+    async def review_minutes_semantics(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+    ) -> SemanticReviewPayload:
+        """调用大模型基于会议原始资料对草稿纪要执行语义审阅"""
 
     @abstractmethod
     def stream_chat_completion(
@@ -72,14 +86,18 @@ class OpenAICompatibleLLMProvider(LLMProvider):
         self._enable_thinking = enable_thinking
         self._client = client
 
-    async def generate_structured_minutes(
+    async def _request_structured_json(
         self,
+        *,
+        schema_name: str,
+        json_schema: dict[str, Any],
         system_prompt: str,
         user_prompt: str,
-    ) -> GeneratedMinutesPayload:
-        """使用严格 json_schema 调用 Chat Completions 并解析为 Pydantic 模型"""
+        enable_thinking: bool | None,
+    ) -> str:
+        """通用 OpenAI Structured Outputs 调用辅助方法，返回去围栏后的 JSON 字符串"""
         if not self._api_key and self._client is None:
-            raise LLMError("未配置 LLM_API_KEY 或 DASHSCOPE_API_KEY，无法调用大模型生成纪要")
+            raise LLMError("未配置 LLM_API_KEY 或 DASHSCOPE_API_KEY，无法调用大模型")
 
         request_kwargs: dict[str, Any] = {
             "model": self._model,
@@ -90,14 +108,14 @@ class OpenAICompatibleLLMProvider(LLMProvider):
             "response_format": {
                 "type": "json_schema",
                 "json_schema": {
-                    "name": "meeting_minutes",
+                    "name": schema_name,
                     "strict": True,
-                    "schema": MINUTES_JSON_SCHEMA,
+                    "schema": json_schema,
                 },
             },
         }
-        if self._enable_thinking is not None:
-            request_kwargs["extra_body"] = {"enable_thinking": self._enable_thinking}
+        if enable_thinking is not None:
+            request_kwargs["extra_body"] = {"enable_thinking": enable_thinking}
 
         if self._client is not None:
             response = await self._client.chat.completions.create(**request_kwargs)
@@ -118,11 +136,43 @@ class OpenAICompatibleLLMProvider(LLMProvider):
         content = response.choices[0].message.content
         if not content or not content.strip():
             raise LLMError("模型返回内容为空")
+        return _strip_json_code_fence(content)
 
+    async def generate_structured_minutes(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+    ) -> GeneratedMinutesPayload:
+        """使用严格 json_schema 调用 Chat Completions 并解析为纪要 Pydantic 模型"""
+        raw_json = await self._request_structured_json(
+            schema_name="meeting_minutes",
+            json_schema=MINUTES_JSON_SCHEMA,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            enable_thinking=self._enable_thinking,
+        )
         try:
-            return GeneratedMinutesPayload.model_validate_json(_strip_json_code_fence(content))
+            return GeneratedMinutesPayload.model_validate_json(raw_json)
         except Exception as exc:
             raise LLMError(f"模型输出未能通过结构化校验: {exc}") from exc
+
+    async def review_minutes_semantics(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+    ) -> SemanticReviewPayload:
+        """显式关闭思考模式调用语义审阅并解析为结构化评审模型"""
+        raw_json = await self._request_structured_json(
+            schema_name="minutes_semantic_review",
+            json_schema=SEMANTIC_CRITIC_JSON_SCHEMA,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            enable_thinking=False,
+        )
+        try:
+            return SemanticReviewPayload.model_validate_json(raw_json)
+        except Exception as exc:
+            raise LLMError(f"语义审阅输出未能通过结构化校验: {exc}") from exc
 
     async def stream_chat_completion(
         self,
@@ -186,7 +236,7 @@ class MockLLMProvider(LLMProvider):
         system_prompt: str,
         user_prompt: str,
     ) -> GeneratedMinutesPayload:
-        """基于输入上下文生成结构完整的确定性模拟纪要"""
+        """从输入上下文提取真实 [S{id}] 片段标识并生成结构完整的确定性模拟纪要"""
         _ = system_prompt
         title_line = "本次会议"
         for line in user_prompt.splitlines():
@@ -196,13 +246,24 @@ class MockLLMProvider(LLMProvider):
                     title_line = extracted
                 break
 
+        seg_ids = list(dict.fromkeys(int(m) for m in _SEGMENT_TAG_RE.findall(user_prompt)))
+        first_cite = seg_ids[:1]
+        second_cite = seg_ids[1:2] or first_cite
+        pair_cite = seg_ids[:2]
+
         snippet = user_prompt.strip().splitlines()[-1][:80] if user_prompt.strip() else ""
         return GeneratedMinutesPayload(
-            overview=MinutesOverview(
+            overview=GeneratedMinutesOverview(
                 summary=f"围绕「{title_line}」完成了核心议题同步，并明确了后续交付与协同安排。",
                 key_decisions=[
-                    f"确认「{title_line}」优先交付 MVP 核心闭环。",
-                    "明确纪要归档后同步沉淀待办表与向量知识库。",
+                    GeneratedKeyDecision(
+                        text=f"确认「{title_line}」优先交付核心闭环与原文溯源能力。",
+                        citation_segment_ids=first_cite,
+                    ),
+                    GeneratedKeyDecision(
+                        text="明确纪要归档后同步沉淀待办表与向量知识库。",
+                        citation_segment_ids=second_cite,
+                    ),
                 ],
             ),
             sections=[
@@ -214,6 +275,7 @@ class MockLLMProvider(LLMProvider):
                         "- 优先保证核心链路可演示与可验证。\n"
                         "- 暂缓非核心扩展，留待下一阶段迭代。"
                     ),
+                    citation_segment_ids=pair_cite,
                 ),
                 GeneratedMinutesSection(
                     title="执行计划与协同分工",
@@ -222,6 +284,7 @@ class MockLLMProvider(LLMProvider):
                         "- 完成后端结构化接口与自动化测试。\n"
                         "- 完成前端工作台交互联调与回归检查。"
                     ),
+                    citation_segment_ids=second_cite,
                 ),
             ],
             action_items=[
@@ -229,14 +292,25 @@ class MockLLMProvider(LLMProvider):
                     title="完成接口联调与单元测试验证",
                     assignee="陈默",
                     due_date="2026-12-12",
+                    citation_segment_ids=first_cite,
                 ),
                 GeneratedActionItem(
                     title="确认纪要归档效果并推进下一阶段评审",
                     assignee="林川",
                     due_date=None,
+                    citation_segment_ids=second_cite,
                 ),
             ],
         )
+
+    async def review_minutes_semantics(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+    ) -> SemanticReviewPayload:
+        """离线测试与本地演示用确定性语义审阅结果（默认通过）"""
+        _ = (system_prompt, user_prompt)
+        return SemanticReviewPayload(passed=True, issues=[])
 
     async def stream_chat_completion(
         self,

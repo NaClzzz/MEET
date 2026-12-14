@@ -161,7 +161,9 @@ def build_meeting_knowledge_chunks(
     if overview.summary.strip():
         overview_parts.append(f"主题摘要：{overview.summary.strip()}")
     if overview.key_decisions:
-        decisions_text = "\n".join(f"- {d.strip()}" for d in overview.key_decisions if d.strip())
+        decisions_text = "\n".join(
+            f"- {d.text.strip()}" for d in overview.key_decisions if d.text.strip()
+        )
         if decisions_text:
             overview_parts.append(f"核心结论：\n{decisions_text}")
     if sections:

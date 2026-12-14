@@ -21,8 +21,11 @@ from app.providers.llm import LLMError, MockLLMProvider, OpenAICompatibleLLMProv
 from app.rag.chunker import build_meeting_knowledge_chunks
 from app.schemas.minutes import (
     GeneratedActionItem,
+    GeneratedKeyDecision,
+    GeneratedMinutesOverview,
     GeneratedMinutesPayload,
     GeneratedMinutesSection,
+    MinutesKeyDecisionItem,
     MinutesOverview,
     MinutesSectionItem,
     MinutesUpdateRequest,
@@ -49,7 +52,8 @@ def test_minutes_update_schema_validation_and_normalization() -> None:
         }
     )
     assert valid.overview.summary == "会议明确了发布节奏"
-    assert valid.overview.key_decisions == ["结论一", "结论二"]
+    assert [d.text for d in valid.overview.key_decisions] == ["结论一", "结论二"]
+    assert all(d.id.startswith("dec_") for d in valid.overview.key_decisions)
     assert valid.sections[0].id and valid.sections[0].id.startswith("sec_")
     assert valid.sections[1].id == "sec_keep"
     assert valid.action_items[0].id and valid.action_items[0].id.startswith("act_")
@@ -91,23 +95,35 @@ def test_minutes_update_schema_validation_and_normalization() -> None:
 
 
 def test_attach_stable_ids_populates_prefixes() -> None:
-    """验证 attach_stable_ids 为分块与待办生成稳定短标识并清洗空白项"""
+    """验证 attach_stable_ids 为结论、分块与待办生成稳定短标识并清洗空白项"""
     generated = GeneratedMinutesPayload(
-        overview=MinutesOverview(summary=" 摘要 ", key_decisions=[" 结论A ", "   "]),
+        overview=GeneratedMinutesOverview(
+            summary=" 摘要 ",
+            key_decisions=[
+                GeneratedKeyDecision(text=" 结论A ", citation_segment_ids=[]),
+                GeneratedKeyDecision(text="   ", citation_segment_ids=[]),
+            ],
+        ),
         sections=[
-            GeneratedMinutesSection(title="议题A", overview="速览A", detail="详情A"),
+            GeneratedMinutesSection(
+                title="议题A", overview="速览A", detail="详情A", citation_segment_ids=[]
+            ),
         ],
         action_items=[
-            GeneratedActionItem(title="任务A", assignee=" 陈默 ", due_date="  "),
+            GeneratedActionItem(
+                title="任务A", assignee=" 陈默 ", due_date="  ", citation_segment_ids=[]
+            ),
         ],
     )
-    overview, sections, items = attach_stable_ids(generated)
+    overview, sections, items, invalid_count = attach_stable_ids(generated)
     assert overview.summary == "摘要"
-    assert overview.key_decisions == ["结论A"]
+    assert [d.text for d in overview.key_decisions] == ["结论A"]
+    assert overview.key_decisions[0].id.startswith("dec_")
     assert len(sections) == 1 and sections[0].id.startswith("sec_")
     assert len(items) == 1 and items[0].id.startswith("act_")
     assert items[0].assignee == "陈默"
     assert items[0].due_date is None
+    assert invalid_count == 0
 
 
 async def test_openai_compatible_llm_provider_passes_strict_schema_and_thinking() -> None:
@@ -118,9 +134,26 @@ async def test_openai_compatible_llm_provider_passes_strict_schema_and_thinking(
         async def create(self, **kwargs: Any) -> Any:
             captured.append(kwargs)
             payload = {
-                "overview": {"summary": "总结内容", "key_decisions": ["决策1"]},
-                "sections": [{"title": "议题1", "overview": "概述1", "detail": "详情1"}],
-                "action_items": [{"title": "待办1", "assignee": "林川", "due_date": None}],
+                "overview": {
+                    "summary": "总结内容",
+                    "key_decisions": [{"text": "决策1", "citation_segment_ids": [1]}],
+                },
+                "sections": [
+                    {
+                        "title": "议题1",
+                        "overview": "概述1",
+                        "detail": "详情1",
+                        "citation_segment_ids": [1],
+                    }
+                ],
+                "action_items": [
+                    {
+                        "title": "待办1",
+                        "assignee": "林川",
+                        "due_date": None,
+                        "citation_segment_ids": [1],
+                    }
+                ],
             }
             content = f"```json\n{json.dumps(payload, ensure_ascii=False)}\n```"
             return SimpleNamespace(
@@ -208,6 +241,7 @@ async def test_minutes_graph_prompt_and_execution() -> None:
     }
     segments: list[MaterialSegmentContext] = [
         {
+            "segment_id": 101,
             "material_id": 1,
             "filename": "rec.mp3",
             "source_type": "transcript",
@@ -219,6 +253,7 @@ async def test_minutes_graph_prompt_and_execution() -> None:
             "text": "我们决定采用先总览后详述的纪要结构。",
         },
         {
+            "segment_id": 202,
             "material_id": 2,
             "filename": "notes.md",
             "source_type": "markdown",
@@ -233,22 +268,24 @@ async def test_minutes_graph_prompt_and_execution() -> None:
 
     prompt = build_minutes_user_prompt(meta, segments)
     assert "会议主题：Q4 架构评审" in prompt
-    assert "[01:05] 林川: 我们决定采用先总览后详述的纪要结构。" in prompt
-    assert "## 风险与排期" in prompt
+    assert "[S101 | 01:05 | 林川] 我们决定采用先总览后详述的纪要结构。" in prompt
+    assert "[S202 | 风险与排期] 周五前完成接口联调。" in prompt
 
-    overview, sections, action_items = await invoke_minutes_graph(MockLLMProvider(), meta, segments)
-    assert "Q4 架构评审" in overview.summary
-    assert len(sections) >= 1
-    assert all(sec.id.startswith("sec_") for sec in sections)
-    assert len(action_items) >= 1
-    assert all(item.id.startswith("act_") for item in action_items)
+    output = await invoke_minutes_graph(MockLLMProvider(), meta, segments)
+    assert "Q4 架构评审" in output.overview.summary
+    assert output.quality_report.outcome == "COMPLETED_PASSED"
+    assert len(output.sections) >= 1
+    assert all(sec.id.startswith("sec_") for sec in output.sections)
+    assert all(len(sec.citations) >= 1 for sec in output.sections)
+    assert len(output.action_items) >= 1
+    assert all(item.id.startswith("act_") for item in output.action_items)
 
 
 def test_chunker_builds_three_semantic_groups_without_action_items() -> None:
     """验证归档切片包含总览块、分块详情块与原始片段聚合块，且不包含待办块"""
     overview = MinutesOverview(
         summary="对齐了纪要生成与向量归档方案。",
-        key_decisions=["待办仅入关系表，不入向量库。"],
+        key_decisions=[MinutesKeyDecisionItem(id="dec_1", text="待办仅入关系表，不入向量库。")],
     )
     sections = [
         MinutesSectionItem(
@@ -260,6 +297,7 @@ def test_chunker_builds_three_semantic_groups_without_action_items() -> None:
     ]
     transcript_segs: list[MaterialSegmentContext] = [
         {
+            "segment_id": 1000 + i,
             "material_id": 10,
             "filename": "call.mp4",
             "source_type": "transcript",
@@ -274,6 +312,7 @@ def test_chunker_builds_three_semantic_groups_without_action_items() -> None:
     ]
     md_segs: list[MaterialSegmentContext] = [
         {
+            "segment_id": 2000,
             "material_id": 11,
             "filename": "spec.md",
             "source_type": "markdown",

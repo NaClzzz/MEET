@@ -17,7 +17,7 @@ from app.providers.asr import MockASRProvider, get_asr_provider
 from app.providers.embedding import MockEmbeddingProvider, get_embedding_provider
 from app.providers.llm import LLMError, LLMProvider, MockLLMProvider, get_llm_provider
 from app.providers.storage import LocalStorageProvider, get_storage_provider
-from app.schemas.minutes import GeneratedMinutesPayload
+from app.schemas.minutes import GeneratedMinutesPayload, SemanticReviewPayload
 from app.services.minutes_service import recover_interrupted_minutes
 
 
@@ -30,6 +30,15 @@ class _FailingLLMProvider(LLMProvider):
         user_prompt: str,
     ) -> GeneratedMinutesPayload:
         """抛出模拟超时异常"""
+        _ = (system_prompt, user_prompt)
+        raise LLMError("模拟百炼 LLM 调用超时")
+
+    async def review_minutes_semantics(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+    ) -> SemanticReviewPayload:
+        """语义审阅接口同样抛出模拟超时异常"""
         _ = (system_prompt, user_prompt)
         raise LLMError("模拟百炼 LLM 调用超时")
 
@@ -139,11 +148,25 @@ async def test_minutes_full_lifecycle_archive_set_null_and_isolation(tmp_path: P
                 assert draft_res.status_code == 200
                 draft = draft_res.json()
                 assert draft["status"] == "draft"
+                assert draft["generation_stage"] == "COMPLETED"
+                assert draft["quality_report"]["outcome"] == "COMPLETED_PASSED"
+                assert draft["quality_report"]["critic_passed"] is True
                 assert set(draft["source_material_ids"]) == {audio_id, md_id}
                 assert draft["overview"]["summary"]
+                assert len(draft["overview"]["key_decisions"]) >= 1
+                assert all(
+                    d["id"].startswith("dec_") and len(d["citations"]) >= 1
+                    for d in draft["overview"]["key_decisions"]
+                )
                 assert len(draft["sections"]) >= 1
-                assert all(s["id"].startswith("sec_") for s in draft["sections"])
-                assert all(a["id"].startswith("act_") for a in draft["action_items"])
+                assert all(
+                    s["id"].startswith("sec_") and len(s["citations"]) >= 1
+                    for s in draft["sections"]
+                )
+                assert all(
+                    a["id"].startswith("act_") and len(a["citations"]) >= 1
+                    for a in draft["action_items"]
+                )
 
                 # 3. 草稿编辑校验与保存（过滤空白结论、增删待办、非法输入 422）
                 bad_put = await client.put(
@@ -181,7 +204,7 @@ async def test_minutes_full_lifecycle_archive_set_null_and_isolation(tmp_path: P
                 assert edited_res.status_code == 200
                 edited = edited_res.json()
                 assert edited["overview"]["summary"] == "人工润色后的会议摘要"
-                assert edited["overview"]["key_decisions"] == ["保留结论一"]
+                assert [d["text"] for d in edited["overview"]["key_decisions"]] == ["保留结论一"]
                 assert len(edited["action_items"]) == 1
                 assert edited["action_items"][0]["id"].startswith("act_")
 
@@ -414,6 +437,8 @@ async def test_regenerate_clears_archive_immediately_and_recovers_interrupted(
                     await client.get(f"/api/v1/meetings/{meeting_id}/minutes", headers=lin_headers)
                 ).json()
                 assert failed_data["status"] == "failed"
+                assert failed_data["generation_stage"] == "FAILED"
+                assert failed_data["quality_report"] is None
                 assert "超时" in (failed_data["error_message"] or "")
                 assert failed_data["archived_at"] is None
 
@@ -460,6 +485,7 @@ async def test_regenerate_clears_archive_immediately_and_recovers_interrupted(
                     await client.get(f"/api/v1/meetings/{meeting_id}/minutes", headers=lin_headers)
                 ).json()
                 assert after_recover["status"] == "failed"
+                assert after_recover["generation_stage"] == "FAILED"
                 assert "重启" in (after_recover["error_message"] or "")
             finally:
                 await client.delete(f"/api/v1/meetings/{meeting_id}", headers=lin_headers)
@@ -584,6 +610,174 @@ async def test_archive_releases_db_connection_and_enforces_timeout_and_version(
                 assert ok_res.status_code == 200
                 assert ok_res.json()["status"] == "archived"
                 assert spy_embedding.checkedout_during_embed == [0]
+            finally:
+                await client.delete(f"/api/v1/meetings/{meeting_id}", headers=lin_headers)
+    finally:
+        app.dependency_overrides.pop(get_storage_provider, None)
+        app.dependency_overrides.pop(get_llm_provider, None)
+        app.dependency_overrides.pop(get_embedding_provider, None)
+
+
+async def test_minutes_citations_edit_filtering_deleted_snapshot_and_legacy_compat(
+    tmp_path: Path,
+) -> None:
+    """验证草稿编辑移除引用、过滤伪造引用、删资料保留引用快照以及历史 list[str] 兼容读取归档"""
+    async with async_session_factory() as session:
+        await seed_demo_users(session)
+
+    storage = LocalStorageProvider(tmp_path)
+    app.dependency_overrides[get_storage_provider] = lambda: storage
+    app.dependency_overrides[get_llm_provider] = lambda: MockLLMProvider()
+    app.dependency_overrides[get_embedding_provider] = lambda: MockEmbeddingProvider(dimensions=1024)
+
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="http://test",
+        ) as client:
+            lin_headers = await _login_headers(client, "linchuan")
+            meeting_res = await client.post(
+                "/api/v1/meetings",
+                headers=lin_headers,
+                json={"title": "引用快照与历史兼容测试", "host": "林川"},
+            )
+            assert meeting_res.status_code == 201
+            meeting_id = meeting_res.json()["id"]
+
+            try:
+                up_md = await client.post(
+                    f"/api/v1/meetings/{meeting_id}/materials",
+                    headers=lin_headers,
+                    files={
+                        "file": (
+                            "spec.md",
+                            b"# One\nFirst paragraph.\n\n# Two\nSecond paragraph.\n",
+                            "text/markdown",
+                        )
+                    },
+                )
+                assert up_md.status_code == 201
+                md_id = up_md.json()["id"]
+
+                assert (
+                    await client.post(
+                        f"/api/v1/meetings/{meeting_id}/minutes/generate",
+                        headers=lin_headers,
+                    )
+                ).status_code == 202
+
+                draft = (
+                    await client.get(f"/api/v1/meetings/{meeting_id}/minutes", headers=lin_headers)
+                ).json()
+                assert draft["generation_stage"] == "COMPLETED"
+                orig_cite = draft["overview"]["key_decisions"][0]["citations"][0]
+                assert orig_cite["filename"] == "spec.md"
+
+                # 1. 编辑：保留合法引用、移除分块引用、夹带伪造 segment_id=999999 -> 伪造被服务端过滤
+                fake_cite = {
+                    **orig_cite,
+                    "segment_id": 999999,
+                    "filename": "fake.md",
+                    "quote": "伪造片段",
+                }
+                put_res = await client.put(
+                    f"/api/v1/meetings/{meeting_id}/minutes",
+                    headers=lin_headers,
+                    json={
+                        "overview": {
+                            "summary": draft["overview"]["summary"],
+                            "key_decisions": [
+                                {
+                                    "id": draft["overview"]["key_decisions"][0]["id"],
+                                    "text": "保留并过滤伪造引用",
+                                    "citations": [orig_cite, fake_cite],
+                                }
+                            ],
+                        },
+                        "sections": [
+                            {
+                                **{k: v for k, v in draft["sections"][0].items() if k != "citations"},
+                                "citations": [],
+                            }
+                        ],
+                        "action_items": draft["action_items"],
+                    },
+                )
+                assert put_res.status_code == 200
+                edited = put_res.json()
+                assert [
+                    c["segment_id"] for c in edited["overview"]["key_decisions"][0]["citations"]
+                ] == [orig_cite["segment_id"]]
+                assert edited["sections"][0]["citations"] == []
+
+                # 2. 删除原 Markdown 资料后查询与再次编辑 -> 原引用快照保留不报错
+                assert (
+                    await client.delete(
+                        f"/api/v1/meetings/{meeting_id}/materials/{md_id}",
+                        headers=lin_headers,
+                    )
+                ).status_code == 204
+
+                after_del = (
+                    await client.get(f"/api/v1/meetings/{meeting_id}/minutes", headers=lin_headers)
+                ).json()
+                kept_cite = after_del["overview"]["key_decisions"][0]["citations"][0]
+                assert kept_cite["segment_id"] == orig_cite["segment_id"]
+                assert kept_cite["filename"] == "spec.md"
+
+                re_put = await client.put(
+                    f"/api/v1/meetings/{meeting_id}/minutes",
+                    headers=lin_headers,
+                    json={
+                        "overview": after_del["overview"],
+                        "sections": after_del["sections"],
+                        "action_items": after_del["action_items"],
+                    },
+                )
+                assert re_put.status_code == 200
+                assert (
+                    re_put.json()["overview"]["key_decisions"][0]["citations"][0]["segment_id"]
+                    == orig_cite["segment_id"]
+                )
+
+                # 3. 直接在数据库中构造旧版 list[str] key_decisions & 无 citations & NULL 新列 -> 读取与归档兼容
+                async with async_session_factory() as session:
+                    row = await session.scalar(
+                        select(MeetingMinutes).where(MeetingMinutes.meeting_id == meeting_id)
+                    )
+                    assert row is not None
+                    row.key_decisions = ["历史纯字符串结论一", "历史纯字符串结论二"]
+                    row.sections = [
+                        {"id": "sec_old", "title": "旧分块", "overview": "旧速览", "detail": "旧详情"}
+                    ]
+                    row.action_items_draft = [
+                        {"id": "act_old", "title": "旧待办", "assignee": None, "due_date": None}
+                    ]
+                    row.generation_stage = None
+                    row.quality_report = None
+                    await session.commit()
+
+                legacy_get = await client.get(
+                    f"/api/v1/meetings/{meeting_id}/minutes", headers=lin_headers
+                )
+                assert legacy_get.status_code == 200
+                legacy_data = legacy_get.json()
+                assert [d["text"] for d in legacy_data["overview"]["key_decisions"]] == [
+                    "历史纯字符串结论一",
+                    "历史纯字符串结论二",
+                ]
+                assert all(d["citations"] == [] for d in legacy_data["overview"]["key_decisions"])
+                assert legacy_data["sections"][0]["citations"] == []
+                assert legacy_data["action_items"][0]["citations"] == []
+                assert legacy_data["generation_stage"] is None
+                assert legacy_data["quality_report"] is None
+
+                legacy_archive = await client.post(
+                    f"/api/v1/meetings/{meeting_id}/minutes/archive",
+                    headers=lin_headers,
+                )
+                assert legacy_archive.status_code == 200
+                assert legacy_archive.json()["status"] == "archived"
             finally:
                 await client.delete(f"/api/v1/meetings/{meeting_id}", headers=lin_headers)
     finally:
