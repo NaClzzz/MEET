@@ -106,7 +106,8 @@ def test_llm_and_embedding_config_fallback_to_dashscope() -> None:
         embedding_base_url="",
     )
     assert fallback_settings.llm_model == "deepseek-v4.1-flash-1017"
-    assert fallback_settings.llm_enable_thinking is True
+    assert fallback_settings.llm_enable_thinking is False
+    assert fallback_settings.minutes_llm_enable_thinking is False
     assert fallback_settings.embedding_model == "qwen3.7-text-embedding-flash"
     assert fallback_settings.embedding_dimensions == 1024
     assert fallback_settings.embedding_batch_size == 16
@@ -130,9 +131,11 @@ def test_llm_and_embedding_config_fallback_to_dashscope() -> None:
         embedding_api_key="",
         embedding_base_url="",
         llm_enable_thinking="",
+        minutes_llm_enable_thinking="",
     )
     assert origin_only.resolved_llm_base_url == "https://dashscope.aliyuncs.com/compatible-mode/v1"
     assert origin_only.llm_enable_thinking is None
+    assert origin_only.minutes_llm_enable_thinking is None
 
     custom_settings = Settings(
         _env_file=None,

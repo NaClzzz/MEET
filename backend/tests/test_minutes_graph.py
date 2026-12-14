@@ -243,6 +243,13 @@ async def test_openai_provider_review_disables_thinking_and_mock_extracts_ids() 
     assert captured_kwargs["extra_body"] == {"enable_thinking": False}
     assert captured_kwargs["response_format"]["json_schema"]["name"] == "minutes_semantic_review"
 
+    default_provider = OpenAICompatibleLLMProvider(
+        api_key="test-key",
+        base_url="https://example.com/v1",
+        client=fake_client,  # type: ignore[arg-type]
+    )
+    assert default_provider._enable_thinking is False
+
     mock_provider = MockLLMProvider()
     generated = await mock_provider.generate_structured_minutes(
         "sys",
@@ -296,8 +303,9 @@ async def test_minutes_graph_first_pass_hydrates_truth_and_excludes_agenda_from_
     assert sec_cites[1].source_type == "markdown"
     assert sec_cites[1].heading == "发布检查清单"
 
-    # 验证 llm_critic 提示词中不包含会议议程，仅含原始资料
+    # 验证 llm_critic 提示词含会议基础元信息（标题/时间）但不包含会议议程
     assert len(provider.review_prompts) == 1
+    assert "会议主题：发布评审会" in provider.review_prompts[0][1]
     assert "历史未讨论的预算审批议题" not in provider.review_prompts[0][1]
     assert "[S101" in provider.review_prompts[0][1]
 
@@ -479,3 +487,90 @@ async def test_minutes_graph_fatal_floor_raises() -> None:
             meeting_meta=_sample_meta(),
             segments=_sample_segments(),
         )
+
+
+async def test_minutes_graph_target_id_mapping_after_blank_strip_and_tiered_ranking() -> None:
+    """验证空条目清洗后 target_id 不错位（P1-02），以及大量语义错误下硬校验仍严格优先（P1-04）"""
+    # P1-02：第 0 条分块为空（清洗删除），第 1 条含非法引用，第 2 条正常
+    mixed_payload = GeneratedMinutesPayload(
+        overview=GeneratedMinutesOverview(
+            summary="会议完成了灰度发布方案对齐。",
+            key_decisions=[
+                GeneratedKeyDecision(text="   ", citation_segment_ids=[]),
+                GeneratedKeyDecision(text="有效结论", citation_segment_ids=[101]),
+            ],
+        ),
+        sections=[
+            GeneratedMinutesSection(title="   ", overview="", detail="   ", citation_segment_ids=[]),
+            GeneratedMinutesSection(
+                title="带非法引用的分块",
+                overview="速览",
+                detail="详情A",
+                citation_segment_ids=[99999],
+            ),
+            GeneratedMinutesSection(
+                title="正常分块",
+                overview="速览",
+                detail="详情B",
+                citation_segment_ids=[101],
+            ),
+        ],
+        action_items=[
+            GeneratedActionItem(
+                title="压测验证",
+                assignee="陈默",
+                due_date=None,
+                citation_segment_ids=[102],
+            )
+        ],
+    )
+    provider_map = _ScriptedLLMProvider(
+        generate_outputs=[mixed_payload, mixed_payload, mixed_payload]
+    )
+    out_map = await invoke_minutes_graph(
+        llm_provider=provider_map,
+        meeting_meta=_sample_meta(),
+        segments=_sample_segments(),
+    )
+    assert len(out_map.sections) == 2
+    bad_sec_id = out_map.sections[0].id
+    good_sec_id = out_map.sections[1].id
+    blank_sec_issue = next(
+        i for i in out_map.quality_report.issues if i.code == "invalid_section_fields"
+    )
+    invalid_cite_issue = next(
+        i for i in out_map.quality_report.issues if i.code == "invalid_segment_id"
+    )
+    # 被清洗掉的空分块错误应映射为 None；原下标 1 的错误应准确映射到保留后的第 0 个分块而非第 1 个
+    assert blank_sec_issue.target_id is None
+    assert invalid_cite_issue.target_id == bad_sec_id
+    assert invalid_cite_issue.target_id != good_sec_id
+
+    # P1-04：第 0 轮硬校验通过但有 40 个语义 error（惩罚分 120 > 110），第 1/2 轮硬校验失败（分 110）
+    # 分层排序必须保证第 0 轮（deterministic_passed=True）严格优于未通过硬校验的版本
+    many_sem_errors = [
+        SemanticReviewIssue(
+            severity="error",
+            code="unsupported_claim",
+            target_type="section",
+            target_index=0,
+            message=f"语义问题 #{idx}",
+            suggestion="修正",
+        )
+        for idx in range(40)
+    ]
+    attempt0_det_pass = _make_payload(decision_text="第0轮过硬校验结论")
+    attempt1_det_fail = _make_payload(decision_text="第1轮硬校验失败", decision_cites=[101, 88888])
+    provider_rank = _ScriptedLLMProvider(
+        generate_outputs=[attempt0_det_pass, attempt1_det_fail, attempt1_det_fail],
+        review_outputs=[SemanticReviewPayload(passed=False, issues=many_sem_errors)],
+    )
+    out_rank = await invoke_minutes_graph(
+        llm_provider=provider_rank,
+        meeting_meta=_sample_meta(),
+        segments=_sample_segments(),
+    )
+    assert out_rank.overview.key_decisions[0].text == "第0轮过硬校验结论"
+    assert out_rank.quality_report.selected_attempt == 0
+    assert out_rank.quality_report.deterministic_passed is True
+    assert out_rank.quality_report.semantic_passed is False

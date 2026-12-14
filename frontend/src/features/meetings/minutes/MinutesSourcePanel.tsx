@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
-import { ExternalLink, FileText, Play } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { ExternalLink, FileText, Play, RefreshCw } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { requestMaterialAccessToken, useMaterialSegmentsQuery } from '@/features/meetings/api'
@@ -8,12 +8,22 @@ import { formatDurationMs } from '@/features/meetings/utils'
 import { cn } from '@/lib/utils'
 import type { MaterialItem, MinutesCitation } from '@/types/meeting'
 
+/** 绑定目标资料身份的异步媒体待定位请求 */
+interface PendingMediaSeek {
+  materialId: number
+  seconds: number
+  autoPlay: boolean
+}
+
 /** 右侧原文溯源面板属性 */
 interface MinutesSourcePanelProps {
   meetingId: number
   materials: MaterialItem[]
+  materialsLoadError?: boolean
+  onRetryMaterials?: () => void
   sourceMaterialIds: number[]
   activeCitation: MinutesCitation | null
+  citationNonce?: number
   onClearActiveCitation?: () => void
   onOpenTranscriptions: () => void
 }
@@ -22,13 +32,16 @@ interface MinutesSourcePanelProps {
 export function MinutesSourcePanel({
   meetingId,
   materials,
+  materialsLoadError = false,
+  onRetryMaterials,
   sourceMaterialIds,
   activeCitation,
+  citationNonce = 0,
   onClearActiveCitation,
   onOpenTranscriptions,
 }: MinutesSourcePanelProps) {
   const mediaRef = useRef<HTMLAudioElement & HTMLVideoElement>(null)
-  const pendingSeekSecRef = useRef<number | null>(null)
+  const pendingSeekRef = useRef<PendingMediaSeek | null>(null)
   const segmentElementsRef = useRef<Map<number, HTMLDivElement>>(new Map())
 
   const [manualMaterialId, setManualMaterialId] = useState<number | null>(null)
@@ -46,10 +59,11 @@ export function MinutesSourcePanel({
     return materials.filter((m) => m.segment_count > 0)
   }, [materialMap, materials, sourceMaterialIds])
 
-  const isDeletedCitation = activeCitation !== null && !materialMap.has(activeCitation.material_id)
+  const isDeletedCitation =
+    !materialsLoadError && activeCitation !== null && !materialMap.has(activeCitation.material_id)
 
   const selectedMaterial: MaterialItem | null = useMemo(() => {
-    if (isDeletedCitation) return null
+    if (materialsLoadError || isDeletedCitation) return null
     if (activeCitation && materialMap.has(activeCitation.material_id)) {
       return materialMap.get(activeCitation.material_id) ?? null
     }
@@ -57,7 +71,14 @@ export function MinutesSourcePanel({
       return materialMap.get(manualMaterialId) ?? null
     }
     return sourceMaterials[0] ?? null
-  }, [activeCitation, isDeletedCitation, manualMaterialId, materialMap, sourceMaterials])
+  }, [
+    activeCitation,
+    isDeletedCitation,
+    manualMaterialId,
+    materialMap,
+    materialsLoadError,
+    sourceMaterials,
+  ])
 
   const isMediaMaterial =
     selectedMaterial !== null &&
@@ -77,45 +98,73 @@ export function MinutesSourcePanel({
 
   const highlightedSegmentId = activeCitation?.segment_id ?? localHighlightId
 
-  /** 将音视频播放器定位到目标毫秒位置（未就绪时暂存待 metadata 加载后应用） */
-  const seekMediaToMs = (startMs: number | null, autoPlay = false) => {
-    if (startMs === null || startMs < 0) return
-    const seconds = startMs / 1000
+  const selectedMaterialId = selectedMaterial?.id ?? null
+
+  /** 将指定资料的音视频播放器定位到目标毫秒位置（未就绪时按资料 ID 暂存待 metadata 加载后应用） */
+  const seekMediaToMs = useCallback(
+    (materialId: number, startMs: number | null, autoPlay = false) => {
+      if (startMs === null || startMs < 0) return
+      const seconds = startMs / 1000
+      const el = mediaRef.current
+      if (!el || selectedMaterialId !== materialId || el.readyState < 1) {
+        pendingSeekRef.current = { materialId, seconds, autoPlay }
+        return
+      }
+      pendingSeekRef.current = null
+      el.currentTime = seconds
+      if (autoPlay) {
+        void el.play().catch(() => undefined)
+      }
+    },
+    [selectedMaterialId],
+  )
+
+  /** 媒体元数据就绪后仅消费与当前资料匹配的待定位请求 */
+  const handleLoadedMetadata = (materialId: number) => {
     const el = mediaRef.current
-    if (!el || el.readyState < 1) {
-      pendingSeekSecRef.current = seconds
-      return
-    }
-    pendingSeekSecRef.current = null
-    el.currentTime = seconds
-    if (autoPlay) {
+    const pending = pendingSeekRef.current
+    if (!el || !pending || pending.materialId !== materialId) return
+    pendingSeekRef.current = null
+    el.currentTime = pending.seconds
+    if (pending.autoPlay) {
       void el.play().catch(() => undefined)
     }
   }
 
-  /** 媒体元数据就绪后应用待定位时间戳 */
-  const handleLoadedMetadata = () => {
-    const el = mediaRef.current
-    if (!el || pendingSeekSecRef.current === null) return
-    el.currentTime = pendingSeekSecRef.current
-    pendingSeekSecRef.current = null
-  }
-
-  // 点击引用后自动定位音视频播放器时间戳
+  // 切换为删除快照、资料加载失败或无选中资料时，清空遗留的异步定位请求
   useEffect(() => {
-    if (!activeCitation || isDeletedCitation) return
-    if (activeCitation.source_type === 'transcript' && activeCitation.start_ms !== null) {
-      seekMediaToMs(activeCitation.start_ms, false)
+    if (materialsLoadError || isDeletedCitation || !selectedMaterial) {
+      pendingSeekRef.current = null
+    } else if (
+      pendingSeekRef.current &&
+      pendingSeekRef.current.materialId !== selectedMaterial.id
+    ) {
+      pendingSeekRef.current = null
     }
-  }, [activeCitation, isDeletedCitation, accessTokenQuery.data?.content_url])
+  }, [isDeletedCitation, materialsLoadError, selectedMaterial])
 
-  // 片段加载完成后自动滚动并居中高亮目标片段
+  // 点击引用（含重复点击同一引用）后自动定位对应资料的音视频播放器时间戳
+  useEffect(() => {
+    if (!activeCitation || materialsLoadError || isDeletedCitation) return
+    if (activeCitation.source_type === 'transcript' && activeCitation.start_ms !== null) {
+      seekMediaToMs(activeCitation.material_id, activeCitation.start_ms, false)
+    }
+  }, [
+    activeCitation,
+    citationNonce,
+    isDeletedCitation,
+    materialsLoadError,
+    seekMediaToMs,
+    accessTokenQuery.data?.content_url,
+  ])
+
+  // 片段加载完成或重复点击引用后自动滚动并居中高亮目标片段
   useEffect(() => {
     if (!highlightedSegmentId || !segmentsQuery.data?.length) return
     const targetEl = segmentElementsRef.current.get(highlightedSegmentId)
     if (!targetEl) return
     targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' })
-  }, [highlightedSegmentId, segmentsQuery.data])
+  }, [highlightedSegmentId, citationNonce, segmentsQuery.data])
 
   const segments = segmentsQuery.data ?? []
 
@@ -132,6 +181,7 @@ export function MinutesSourcePanel({
                   key={mat.id}
                   type="button"
                   onClick={() => {
+                    pendingSeekRef.current = null
                     onClearActiveCitation?.()
                     setManualMaterialId(mat.id)
                     setLocalHighlightId(null)
@@ -150,9 +200,11 @@ export function MinutesSourcePanel({
             })
           ) : (
             <span className="truncate text-xs font-medium text-foreground">
-              {isDeletedCitation
-                ? activeCitation.filename
-                : (selectedMaterial?.original_filename ?? '原文资料')}
+              {materialsLoadError
+                ? (activeCitation?.filename ?? '原文资料')
+                : isDeletedCitation
+                  ? activeCitation.filename
+                  : (selectedMaterial?.original_filename ?? '原文资料')}
             </span>
           )}
         </div>
@@ -171,8 +223,36 @@ export function MinutesSourcePanel({
         )}
       </div>
 
-      {/* 原资料已删除时展示引用快照 */}
-      {isDeletedCitation && activeCitation ? (
+      {/* 资料列表加载失败：保留引用快照并提示重试，避免误判为已删除 */}
+      {materialsLoadError ? (
+        <div className="flex flex-1 flex-col gap-3 overflow-y-auto p-4">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs text-destructive">加载资料列表失败</span>
+            {onRetryMaterials && (
+              <Button type="button" variant="outline" size="sm" onClick={onRetryMaterials}>
+                <RefreshCw className="h-3 w-3" />
+                重试
+              </Button>
+            )}
+          </div>
+          {activeCitation && (
+            <div className="rounded-lg border bg-muted/30 p-3.5 text-sm">
+              <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                <span className="font-medium text-foreground">{activeCitation.filename}</span>
+                {activeCitation.source_type === 'transcript' &&
+                  activeCitation.start_ms !== null && (
+                    <span className="font-mono">{formatDurationMs(activeCitation.start_ms)}</span>
+                  )}
+                {activeCitation.speaker && <span>{activeCitation.speaker}</span>}
+                {activeCitation.heading && <span>{activeCitation.heading}</span>}
+              </div>
+              <p className="leading-6 text-foreground/90 whitespace-pre-wrap">
+                {activeCitation.quote || '无原文快照内容'}
+              </p>
+            </div>
+          )}
+        </div>
+      ) : isDeletedCitation && activeCitation ? (
         <div className="flex flex-1 flex-col gap-3 overflow-y-auto p-4">
           <div className="flex items-center justify-between gap-2">
             <span className="truncate text-sm font-medium">{activeCitation.filename}</span>
@@ -198,22 +278,24 @@ export function MinutesSourcePanel({
         </div>
       ) : (
         <>
-          {/* 音视频紧凑播放器 */}
+          {/* 音视频紧凑播放器（按资料 ID 隔离 DOM 生命周期） */}
           {isMediaMaterial && accessTokenQuery.data && (
             <div className="shrink-0 border-b bg-muted/20 px-4 py-2.5">
               {selectedMaterial.material_type === 'video' ? (
                 <video
+                  key={selectedMaterial.id}
                   ref={mediaRef}
                   controls
-                  onLoadedMetadata={handleLoadedMetadata}
+                  onLoadedMetadata={() => handleLoadedMetadata(selectedMaterial.id)}
                   className="max-h-44 w-full rounded-md bg-black"
                   src={accessTokenQuery.data.content_url}
                 />
               ) : (
                 <audio
+                  key={selectedMaterial.id}
                   ref={mediaRef}
                   controls
-                  onLoadedMetadata={handleLoadedMetadata}
+                  onLoadedMetadata={() => handleLoadedMetadata(selectedMaterial.id)}
                   className="h-9 w-full"
                   src={accessTokenQuery.data.content_url}
                 />
@@ -257,8 +339,10 @@ export function MinutesSourcePanel({
                           <button
                             type="button"
                             onClick={() => {
+                              setManualMaterialId(selectedMaterial.id)
+                              onClearActiveCitation?.()
                               setLocalHighlightId(seg.id)
-                              seekMediaToMs(seg.start_ms, true)
+                              seekMediaToMs(selectedMaterial.id, seg.start_ms, true)
                             }}
                             className="inline-flex cursor-pointer items-center gap-1 font-mono hover:text-foreground"
                           >

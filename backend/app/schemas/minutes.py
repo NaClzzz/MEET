@@ -270,6 +270,7 @@ class MinutesQualityReport(BaseModel):
     selected_attempt: int
     sanitized_invalid_citations: int = 0
     self_consistency_corrected: bool = False
+    stale_after_edit: bool = False
     stage_timings_ms: MinutesStageTimings = Field(default_factory=MinutesStageTimings)
     issues: list[CriticIssue] = Field(default_factory=list)
 
@@ -589,24 +590,37 @@ def hydrate_citation_ids(
     return hydrated, invalid_count
 
 
-def attach_stable_ids(
+def attach_stable_ids_with_index_map(
     generated: GeneratedMinutesPayload,
     valid_segment_map: Mapping[int, Mapping[str, Any]] | None = None,
-) -> tuple[MinutesOverview, list[MinutesSectionItem], list[MinutesActionItem], int]:
-    """清洗 LLM 结构化输出、补齐稳定短标识并按真值片段表回填原文引用快照"""
+) -> tuple[
+    MinutesOverview,
+    list[MinutesSectionItem],
+    list[MinutesActionItem],
+    int,
+    dict[str, dict[int, str]],
+]:
+    """清洗 LLM 结构化输出、补齐稳定短标识并回填引用，同时返回各类型原始下标到稳定 ID 的映射"""
     segment_map = valid_segment_map or {}
     total_invalid = 0
+    index_maps: dict[str, dict[int, str]] = {
+        "key_decision": {},
+        "section": {},
+        "action_item": {},
+    }
 
     decisions: list[MinutesKeyDecisionItem] = []
-    for dec in generated.overview.key_decisions:
+    for orig_idx, dec in enumerate(generated.overview.key_decisions):
         cleaned_text = dec.text.strip()
         if not cleaned_text:
             continue
         citations, invalid_cnt = hydrate_citation_ids(dec.citation_segment_ids, segment_map)
         total_invalid += invalid_cnt
+        item_id = generate_decision_id()
+        index_maps["key_decision"][orig_idx] = item_id
         decisions.append(
             MinutesKeyDecisionItem(
-                id=generate_decision_id(),
+                id=item_id,
                 text=cleaned_text,
                 citations=citations,
             )
@@ -618,14 +632,16 @@ def attach_stable_ids(
     )
 
     sections: list[MinutesSectionItem] = []
-    for sec in generated.sections:
+    for orig_idx, sec in enumerate(generated.sections):
         if not sec.title.strip() or not sec.detail.strip():
             continue
         citations, invalid_cnt = hydrate_citation_ids(sec.citation_segment_ids, segment_map)
         total_invalid += invalid_cnt
+        item_id = generate_section_id()
+        index_maps["section"][orig_idx] = item_id
         sections.append(
             MinutesSectionItem(
-                id=generate_section_id(),
+                id=item_id,
                 title=sec.title.strip(),
                 overview=sec.overview.strip(),
                 detail=sec.detail.strip(),
@@ -634,14 +650,16 @@ def attach_stable_ids(
         )
 
     action_items: list[MinutesActionItem] = []
-    for item in generated.action_items:
+    for orig_idx, item in enumerate(generated.action_items):
         if not item.title.strip():
             continue
         citations, invalid_cnt = hydrate_citation_ids(item.citation_segment_ids, segment_map)
         total_invalid += invalid_cnt
+        item_id = generate_action_item_id()
+        index_maps["action_item"][orig_idx] = item_id
         action_items.append(
             MinutesActionItem(
-                id=generate_action_item_id(),
+                id=item_id,
                 title=item.title.strip(),
                 assignee=(item.assignee.strip() or None) if item.assignee else None,
                 due_date=(item.due_date.strip() or None) if item.due_date else None,
@@ -649,4 +667,16 @@ def attach_stable_ids(
             )
         )
 
+    return overview, sections, action_items, total_invalid, index_maps
+
+
+def attach_stable_ids(
+    generated: GeneratedMinutesPayload,
+    valid_segment_map: Mapping[int, Mapping[str, Any]] | None = None,
+) -> tuple[MinutesOverview, list[MinutesSectionItem], list[MinutesActionItem], int]:
+    """清洗 LLM 结构化输出、补齐稳定短标识并按真值片段表回填原文引用快照"""
+    overview, sections, action_items, total_invalid, _ = attach_stable_ids_with_index_map(
+        generated,
+        valid_segment_map,
+    )
     return overview, sections, action_items, total_invalid

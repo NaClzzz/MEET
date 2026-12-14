@@ -21,7 +21,31 @@ import {
   useUnarchiveMinutesMutation,
   useUpdateMinutesMutation,
 } from '@/features/meetings/minutes/api'
-import type { MinutesCitation, MinutesGenerationStage, MinutesUpdateInput } from '@/types/meeting'
+import type {
+  MeetingMinutesDetail,
+  MinutesCitation,
+  MinutesGenerationStage,
+  MinutesUpdateInput,
+} from '@/types/meeting'
+
+/** 带递增序号的引用选中状态（用于支持重复点击同一引用时重新触发定位） */
+interface CitationSelection {
+  citation: MinutesCitation
+  nonce: number
+}
+
+/** 检查指定片段 ID 是否仍存在于当前纪要的任意引用中 */
+function hasCitationSegment(minutes: MeetingMinutesDetail, segmentId: number): boolean {
+  const inDecisions = minutes.overview.key_decisions.some((d) =>
+    d.citations.some((c) => c.segment_id === segmentId),
+  )
+  if (inDecisions) return true
+  const inSections = minutes.sections.some((s) =>
+    s.citations.some((c) => c.segment_id === segmentId),
+  )
+  if (inSections) return true
+  return minutes.action_items.some((a) => a.citations.some((c) => c.segment_id === segmentId))
+}
 
 /** 会议纪要 Tab 属性 */
 interface MinutesTabProps {
@@ -100,7 +124,18 @@ export function MinutesTab({ meetingId, onOpenMaterials, onOpenTranscriptions }:
   const [regenerateOpen, setRegenerateOpen] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const [customSelection, setCustomSelection] = useState<number[] | null>(null)
-  const [activeCitation, setActiveCitation] = useState<MinutesCitation | null>(null)
+  const [citationSelection, setCitationSelection] = useState<CitationSelection | null>(null)
+
+  const activeCitation = citationSelection?.citation ?? null
+  const citationNonce = citationSelection?.nonce ?? 0
+
+  /** 选中左侧引用并递增序号以支持重复点击重新定位 */
+  const handleSelectCitation = (citation: MinutesCitation) => {
+    setCitationSelection((prev) => ({
+      citation,
+      nonce: (prev?.nonce ?? 0) + 1,
+    }))
+  }
 
   const materials = useMemo(() => materialsQuery.data ?? [], [materialsQuery.data])
   const readyMaterials = useMemo(() => getReadyMaterials(materials), [materials])
@@ -119,29 +154,35 @@ export function MinutesTab({ meetingId, onOpenMaterials, onOpenTranscriptions }:
     setActionError(null)
     try {
       setIsEditing(false)
-      setActiveCitation(null)
+      setCitationSelection(null)
       await generateMutation.mutateAsync({ material_ids: materialIds })
     } catch (error) {
       setActionError(await extractApiErrorMessage(error, '发起纪要生成失败，请稍后重试'))
     }
   }
 
-  /** 保存草稿编辑内容并切回阅读态 */
+  /** 保存草稿编辑内容并切回阅读态（同步清理已被移除的当前引用） */
   const handleSaveDraft = async (payload: MinutesUpdateInput) => {
     setActionError(null)
     try {
-      await updateMutation.mutateAsync(payload)
+      const updated = await updateMutation.mutateAsync(payload)
+      setCitationSelection((prev) =>
+        prev && hasCitationSegment(updated, prev.citation.segment_id) ? prev : null,
+      )
       setIsEditing(false)
     } catch (error) {
       setActionError(await extractApiErrorMessage(error, '保存草稿失败，请检查输入后重试'))
     }
   }
 
-  /** 先保存草稿再同步一键归档 */
+  /** 先保存草稿再同步一键归档（同步清理已被移除的当前引用） */
   const handleSaveAndArchive = async (payload: MinutesUpdateInput) => {
     setActionError(null)
     try {
-      await updateMutation.mutateAsync(payload)
+      const updated = await updateMutation.mutateAsync(payload)
+      setCitationSelection((prev) =>
+        prev && hasCitationSegment(updated, prev.citation.segment_id) ? prev : null,
+      )
       await archiveMutation.mutateAsync()
       setIsEditing(false)
     } catch (error) {
@@ -174,7 +215,7 @@ export function MinutesTab({ meetingId, onOpenMaterials, onOpenTranscriptions }:
     setActionError(null)
     try {
       setIsEditing(false)
-      setActiveCitation(null)
+      setCitationSelection(null)
       await deleteMutation.mutateAsync()
     } catch (error) {
       setActionError(await extractApiErrorMessage(error, '删除纪要失败，请稍后重试'))
@@ -189,8 +230,46 @@ export function MinutesTab({ meetingId, onOpenMaterials, onOpenTranscriptions }:
     )
   }
 
+  if (minutesQuery.isError) {
+    return (
+      <div className="flex-1 overflow-y-auto p-6">
+        <div className="mx-auto flex max-w-2xl flex-col items-center gap-4 rounded-lg border border-dashed px-6 py-12 text-center">
+          <p className="text-sm text-destructive">加载会议纪要失败</p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void minutesQuery.refetch()}
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            重试
+          </Button>
+        </div>
+      </div>
+    )
+  }
+
   // 空态：尚无纪要
   if (!minutes) {
+    if (materialsQuery.isError) {
+      return (
+        <div className="flex-1 overflow-y-auto p-6">
+          <div className="mx-auto flex max-w-2xl flex-col items-center gap-4 rounded-lg border border-dashed px-6 py-12 text-center">
+            <p className="text-sm text-destructive">加载会议资料失败</p>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void materialsQuery.refetch()}
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              重试
+            </Button>
+          </div>
+        </div>
+      )
+    }
+
     if (readyMaterials.length === 0) {
       return (
         <div className="flex-1 overflow-y-auto p-6">
@@ -267,9 +346,9 @@ export function MinutesTab({ meetingId, onOpenMaterials, onOpenTranscriptions }:
 
       {showDualPane ? (
         <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
-          {/* 左栏：纪要正文左靠并独立滚动 */}
+          {/* 左栏：纪要正文在左区块内水平居中并独立滚动 */}
           <div className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
-            <div className="flex max-w-3xl flex-col gap-5">
+            <div className="mx-auto flex max-w-3xl flex-col gap-5">
               {actionError && <div className="text-xs text-destructive">{actionError}</div>}
 
               {editingActive ? (
@@ -289,7 +368,7 @@ export function MinutesTab({ meetingId, onOpenMaterials, onOpenTranscriptions }:
                 <MinutesReadView
                   minutes={minutes}
                   activeSegmentId={activeCitation?.segment_id ?? null}
-                  onSelectCitation={setActiveCitation}
+                  onSelectCitation={handleSelectCitation}
                 />
               )}
             </div>
@@ -301,9 +380,12 @@ export function MinutesTab({ meetingId, onOpenMaterials, onOpenTranscriptions }:
             <MinutesSourcePanel
               meetingId={meetingId}
               materials={materials}
+              materialsLoadError={materialsQuery.isError}
+              onRetryMaterials={() => void materialsQuery.refetch()}
               sourceMaterialIds={minutes.source_material_ids}
               activeCitation={activeCitation}
-              onClearActiveCitation={() => setActiveCitation(null)}
+              citationNonce={citationNonce}
+              onClearActiveCitation={() => setCitationSelection(null)}
               onOpenTranscriptions={onOpenTranscriptions}
             />
           </aside>

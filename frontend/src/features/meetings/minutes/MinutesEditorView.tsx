@@ -375,7 +375,7 @@ export function MinutesEditorView({
                 const cites = watchedSections?.[idx]?.citations ?? []
                 return (
                   <div key={field.id} className="flex flex-col gap-3">
-                    <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-muted-foreground">
+                    <div className="flex flex-col items-start gap-1.5 text-xs font-medium text-muted-foreground">
                       <span className="font-mono">{String(idx + 1).padStart(2, '0')}</span>
                       {cites.length > 0 && (
                         <MinutesCitationChips

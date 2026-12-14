@@ -180,6 +180,7 @@ export interface MinutesQualityReport {
   selected_attempt: number
   sanitized_invalid_citations: number
   self_consistency_corrected: boolean
+  stale_after_edit?: boolean
   stage_timings_ms: MinutesStageTimings
   issues: MinutesCriticIssue[]
 }

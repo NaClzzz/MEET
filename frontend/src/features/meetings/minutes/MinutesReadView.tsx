@@ -122,16 +122,17 @@ export function MinutesReadView({
           <Separator />
           <section className="flex flex-col gap-3">
             <h2 className="text-lg font-semibold tracking-tight">关键结论</h2>
-            <ul className="flex flex-col gap-2 pl-5 text-[15px] leading-7 list-disc text-foreground/90">
+            <ul className="flex flex-col gap-2.5 pl-5 text-[15px] leading-7 list-disc text-foreground/90">
               {overview.key_decisions.map((decision) => (
                 <li key={decision.id}>
-                  <span>{decision.text}</span>
-                  <MinutesCitationChips
-                    citations={decision.citations}
-                    activeSegmentId={activeSegmentId}
-                    onSelect={onSelectCitation}
-                    className="ml-2"
-                  />
+                  <div className="flex flex-col items-start gap-1">
+                    <span>{decision.text}</span>
+                    <MinutesCitationChips
+                      citations={decision.citations}
+                      activeSegmentId={activeSegmentId}
+                      onSelect={onSelectCitation}
+                    />
+                  </div>
                 </li>
               ))}
             </ul>
@@ -205,7 +206,7 @@ export function MinutesReadView({
                 {actionItems.map((item) => (
                   <tr key={item.id} className="hover:bg-muted/20">
                     <td className="px-3.5 py-2.5">
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <div className="flex flex-col items-start gap-1">
                         <span>{item.title}</span>
                         <MinutesCitationChips
                           citations={item.citations}
@@ -237,17 +238,19 @@ export function MinutesReadView({
                   id={`minutes-section-${section.id}`}
                   className="flex scroll-mt-4 flex-col gap-3"
                 >
-                  <h3 className="flex flex-wrap items-center gap-2 text-[15px] font-semibold">
-                    <span className="font-mono text-xs font-medium text-muted-foreground">
-                      {formatSectionNumber(idx)}
-                    </span>
-                    <span>{section.title}</span>
+                  <div className="flex flex-col items-start gap-1.5">
+                    <h3 className="flex flex-wrap items-center gap-2 text-[15px] font-semibold">
+                      <span className="font-mono text-xs font-medium text-muted-foreground">
+                        {formatSectionNumber(idx)}
+                      </span>
+                      <span>{section.title}</span>
+                    </h3>
                     <MinutesCitationChips
                       citations={section.citations}
                       activeSegmentId={activeSegmentId}
                       onSelect={onSelectCitation}
                     />
-                  </h3>
+                  </div>
 
                   {section.overview && (
                     <blockquote className="border-l-2 border-border pl-3 text-sm leading-6 text-muted-foreground">

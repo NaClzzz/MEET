@@ -56,18 +56,21 @@ interface MinutesToolbarProps {
 /** 根据质量报告计算工具栏徽章展示文案与风格 */
 function getQualityBadgeMeta(report: MinutesQualityReport): {
   label: string
-  isWarning: boolean
+  tone: 'passed' | 'warning' | 'stale'
 } {
+  if (report.stale_after_edit) {
+    return { label: '已人工修订', tone: 'stale' }
+  }
   if (report.outcome === 'COMPLETED_PASSED') {
-    return { label: '自检通过', isWarning: false }
+    return { label: '自检通过', tone: 'passed' }
   }
   if (report.outcome === 'COMPLETED_AFTER_RETRY') {
-    return { label: `修正通过 (${report.retry_count} 轮)`, isWarning: false }
+    return { label: `修正通过 (${report.retry_count} 轮)`, tone: 'passed' }
   }
   const issueCount = report.issues.length
   return {
     label: issueCount > 0 ? `${issueCount} 项待复核` : '含提示',
-    isWarning: true,
+    tone: 'warning',
   }
 }
 
@@ -119,15 +122,19 @@ export function MinutesToolbar({
                     variant="ghost"
                     size="sm"
                     className={
-                      qualityMeta.isWarning
+                      qualityMeta.tone === 'warning'
                         ? 'h-7 px-2 text-xs text-amber-600 hover:text-amber-700'
-                        : 'h-7 px-2 text-xs text-emerald-600 hover:text-emerald-700'
+                        : qualityMeta.tone === 'stale'
+                          ? 'h-7 px-2 text-xs text-muted-foreground hover:text-foreground'
+                          : 'h-7 px-2 text-xs text-emerald-600 hover:text-emerald-700'
                     }
                   />
                 }
               >
-                {qualityMeta.isWarning ? (
+                {qualityMeta.tone === 'warning' ? (
                   <AlertTriangle className="h-3.5 w-3.5" />
+                ) : qualityMeta.tone === 'stale' ? (
+                  <Pencil className="h-3.5 w-3.5" />
                 ) : (
                   <CheckCircle2 className="h-3.5 w-3.5" />
                 )}
@@ -135,6 +142,9 @@ export function MinutesToolbar({
               </PopoverTrigger>
               <PopoverContent align="start" className="w-80 p-3">
                 <div className="flex flex-col gap-2.5 text-xs">
+                  {qualityReport.stale_after_edit && (
+                    <p className="text-muted-foreground">内容已人工修订，以下为生成时自检结果</p>
+                  )}
                   <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-muted-foreground">
                     <span>自检轮次：{qualityReport.critic_rounds}</span>
                     <span>定向重写：{qualityReport.retry_count}</span>

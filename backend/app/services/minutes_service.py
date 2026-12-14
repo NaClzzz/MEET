@@ -447,9 +447,14 @@ async def update_meeting_minutes(
 
     live_segments = await _load_meeting_segment_map(db, meeting_id)
     existing_snapshots = _collect_existing_citation_snapshots(minutes)
+    previous_dto = _to_minutes_response(minutes)
+    previous_content = (
+        previous_dto.overview.model_dump(),
+        [sec.model_dump() for sec in previous_dto.sections],
+        [item.model_dump() for item in previous_dto.action_items],
+    )
 
-    minutes.summary = payload.overview.summary
-    minutes.key_decisions = [
+    next_key_decisions = [
         {
             "id": dec.id,
             "text": dec.text,
@@ -459,7 +464,7 @@ async def update_meeting_minutes(
         }
         for dec in payload.overview.key_decisions
     ]
-    minutes.sections = [
+    next_sections = [
         {
             "id": sec.id,
             "title": sec.title,
@@ -471,7 +476,7 @@ async def update_meeting_minutes(
         }
         for sec in payload.sections
     ]
-    minutes.action_items_draft = [
+    next_action_items = [
         {
             "id": item.id,
             "title": item.title,
@@ -483,6 +488,19 @@ async def update_meeting_minutes(
         }
         for item in payload.action_items
     ]
+
+    next_content = (
+        {"summary": payload.overview.summary, "key_decisions": next_key_decisions},
+        next_sections,
+        next_action_items,
+    )
+
+    minutes.summary = payload.overview.summary
+    minutes.key_decisions = next_key_decisions
+    minutes.sections = next_sections
+    minutes.action_items_draft = next_action_items
+    if next_content != previous_content and isinstance(minutes.quality_report, dict):
+        minutes.quality_report = {**minutes.quality_report, "stale_after_edit": True}
     await db.commit()
     await db.refresh(minutes)
     return _to_minutes_response(minutes)

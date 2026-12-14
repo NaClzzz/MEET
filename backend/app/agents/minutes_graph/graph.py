@@ -26,7 +26,7 @@ from app.schemas.minutes import (
     MinutesQualityReport,
     MinutesSectionItem,
     MinutesStageTimings,
-    attach_stable_ids,
+    attach_stable_ids_with_index_map,
 )
 
 logger = logging.getLogger(__name__)
@@ -37,44 +37,49 @@ DEFAULT_MAX_RETRIES = 2
 # 阶段变更异步回调类型定义
 StageChangeCallback = Callable[[MinutesGenerationStage], Awaitable[None]]
 
-# 纪要生成系统提示词（约束结构层次、真实片段引用与严谨性）
-MINUTES_SYSTEM_PROMPT = """你是一名专业的企业会议纪要整理专家。请根据提供的会议元信息与带 [S数字] 编号的原始资料（音视频逐字稿或 Markdown 笔记），输出严谨、结构清晰的中文会议纪要 JSON。
+# 纪要生成系统提示词（控制主题聚合粒度、锚点引用与 ASR 合理纠偏）
+MINUTES_SYSTEM_PROMPT = """你是一名高效的会议纪要整理专家。请根据会议元信息与带 [S数字] 编号的原始资料（音视频逐字稿或 Markdown 笔记），输出精炼、准确、结构清晰的中文会议纪要 JSON。
 
-严格要求：
-1. 必须严格遵循目标 JSON Schema，不得输出任何额外字段或 Markdown 围栏。
-2. overview.summary：用 2~4 句话高度概括会议背景、主题与总体成果。
-3. overview.key_decisions：提炼已拍板的决定或明确共识（对象数组，含 text 与 citation_segment_ids；若无明确决策可返回空数组）。
-4. sections：按议题拆分会议内容，体现「先总览速读、后分块详述」的层次：
-   - title：简明议题标题；
-   - overview：1~2 句结论性速览，供上半部快速扫读；
-   - detail：详细展开讨论脉络、方案权衡、关键依据与边界（可使用清晰的 Markdown 分段或列表，正文中不要夹杂 [S数字] 标记）；
-   - citation_segment_ids：挑选 1~3 个最具代表性的原始片段数字 ID。
-5. action_items：仅提取会议中明确提到的具体可执行待办事项；若未明确负责人或截止时间，对应字段填 null，严禁编造；若提供了会议开始时间且资料中提到“本周五/下周一”等相对日期，尽量换算为 YYYY-MM-DD，否则保留原时间表述；每条必须绑定 1~3 个支撑片段数字 ID。
-6. 原文溯源硬约束：citation_segment_ids 中只能填写原始资料里真实出现过的 [S数字] 中的整数 ID（每条 1~3 个），严禁编造、猜测或顺推不存在的 ID。
-7. 严禁虚构原始资料中未提及的事实、人名、数据或结论。"""
+核心要求：
+1. 严格遵循目标 JSON Schema，不得输出任何额外字段或 Markdown 代码块围栏；正文内容中不要出现 [S数字] 标记。
+2. overview.summary：用 2~4 句高度概括本次会议的主题背景、核心讨论与最终成果，信息密度高、不空洞。
+3. overview.key_decisions：提炼已拍板的决定、明确共识或核心结论（通常 2~6 条；若无明确结论可返回空数组）。每条精炼为 1 句话，绑定 1~3 个能直接支撑该决策事实的真实 [S数字] 整数 ID。
+4. sections（必须按大主题聚合，严禁按发言流水账切碎）：
+   - 将整场会议归并为 3~6 个核心主题分块（最多不超过 8 个）；同一主题下的连续论述、问答、案例与细节必须合并到同一分块中。
+   - title：简明清晰的议题标题。
+   - overview：1~2 句结论性速览，供上半部快速扫读。
+   - detail：用简洁的 Markdown 列表或短段落提炼该主题的核心观点、方案权衡与关键依据；去除口语废话与寒暄，不要机械复述逐字稿。
+   - citation_segment_ids：挑选 1~3 个最具代表性的定位锚点片段整数 ID，用于快速跳转到该议题关键原文，无需也不得穷举该节涉及的全部片段。
+5. action_items：仅提取资料中明确提到的具体可执行待办事项；若原始资料未明确负责人（assignee）或截止时间（due_date），对应字段必须填 null，严禁仅凭参会人名单猜测负责人或编造时间；若提供了会议开始时间且原文提到“本周五/下周一”等相对日期，可换算为 YYYY-MM-DD，否则保留原文时间表述；每条绑定 1~3 个直接支撑该待办及其负责人/时间信息的片段整数 ID。
+6. 原文溯源与 ASR 纠偏原则：
+   - citation_segment_ids 只能填写原始资料中真实出现过的 [S数字] 整数 ID（每条 1~3 个），严禁编造或顺推不存在的 ID。
+   - 音视频逐字稿可能存在明显的同音/近音识别误差（如专有名词、产品名、技术术语），可结合上下文合理还原为正确术语；但严禁虚构资料未提及的新事实、人名、数据或结论。"""
 
-# 定向重写追加系统提示词（约束最小改动原则）
+# 定向重写追加系统提示词（约束最小改动，避免借机扩写或重切分块）
 MINUTES_REWRITE_SYSTEM_PROMPT = (
     MINUTES_SYSTEM_PROMPT
     + "\n\n定向修正要求：\n"
-    "你将收到上一轮生成的草稿 JSON 以及必须修复的结构化错误清单。\n"
-    "请严格遵循最小改动原则：逐项修正错误清单中指出的问题，未报错的章节、关键结论、待办及其合法引用尽量原样保留，不要无故删减或重写。"
+    "你将收到上一轮草稿 JSON 以及必须修复的结构化错误清单。\n"
+    "请严格遵循最小改动原则：仅针对清单指出的具体条目做精准修复，未报错的分块、关键结论、待办及其合法引用尽量原样保留，不要无故拆节、扩写或改动未报错内容。"
 )
 
-# LLM 语义审阅系统提示词（严格仅依据会议原始资料审查，不校验会议议程）
-SEMANTIC_CRITIC_SYSTEM_PROMPT = """你是一名严谨的会议纪要质量审阅专家。请严格对照「会议原始资料（带 [S数字] 标记）」审阅「候选会议纪要 JSON」，输出符合目标 JSON Schema 的审阅结论。
+# LLM 语义审阅系统提示词（分层区分引用证据标准，明确元信息辅助边界）
+SEMANTIC_CRITIC_SYSTEM_PROMPT = """你是一名务实、克制的会议纪要质量审阅专家。请对照提供的「会议基础元信息（不含议程）」与「带 [S数字] 标记的会议原始资料」审阅「候选会议纪要 JSON」，输出符合目标 JSON Schema 的审阅结论。
 
-审阅原则（必须严格遵守）：
-1. 仅以提供的会议原始资料为唯一事实依据，绝对不要依据会议议程或外部猜测判定遗漏。
-2. 仅检查以下三类问题：
-   - material_omission：原始资料中实际重点讨论的重要议题、明确拍板的决定或明确指派的待办被纪要遗漏；
-   - unsupported_claim：摘要、关键结论、分块详情或待办（特别是 assignee 负责人与 due_date 截止日期）出现原始资料未提及的编造内容；
-   - citation_mismatch：条目绑定的合法 segment_id 对应的原文片段并不能支撑该条目的核心内容（张冠李戴）。
-3. 严重级别划分：
-   - error：明确遗漏重要结论/待办、存在事实或负责人/截止日期幻觉、或引用明显张冠李戴；
-   - warning：轻微表述可优化但不影响事实准确性的提示。
-4. 若存在任何 severity="error" 的问题，passed 必须为 false；若无任何 error（允许有 warning 或空列表），passed 必须为 true。
-5. 每条 issue 的 target_type、target_index（数组 0-based 下标，overview 填 null）、message 与 suggestion 必须具体可执行。"""
+审阅依据与宽容原则（必须严格遵守，严禁吹毛求疵）：
+1. 事实依据边界：会议原始资料是业务事实的唯一依据，绝不基于外部猜测或未提供的会议议程判定遗漏；会议基础元信息（标题/时间/主持人/参会人）仅可用于核对会议名称、依据开始时间换算相对日期以及人名/指代消歧，严禁将其作为“已拍板决策”“已指派某人负责”或“已约定截止日期”的事实证据（例如参会人名单含某人但原始资料未指派其负责该待办，仍属 unsupported_claim）。
+2. 分层引用标准：sections[*] 仅需绑定 1~3 个与该主题相关的代表性定位锚点片段即可通过，严禁以“未覆盖该节 detail 中的全部细节片段”为由报 citation_mismatch；但 overview.key_decisions[*] 与 action_items[*] 必须由其绑定的引用片段直接支撑核心决策结论、待办内容以及其中声明的负责人/截止时间，不能仅靠泛泛同主题片段敷衍。
+3. ASR 纠偏宽容原则：音视频逐字稿常含同音/近音识别误差，纪要结合上下文将明显误识别词还原为正确专有名词或技术术语属于合理整理，不得判为 unsupported_claim 或 citation_mismatch。
+4. 合理归纳原则：高度概括、合并同类话题、去除口语废话、引用会议标题或依据开始时间换算相对日期，均属正常整理，不得判为遗漏或幻觉。
+
+问题判定标准（严格收紧 error 红线，仅拦截实质性缺陷）：
+- 仅在出现以下明显硬伤时标记 severity="error"：
+  1. material_omission：遗漏了资料中明确拍板的关键决策、核心大主题或明确指派的待办事项；
+  2. unsupported_claim：凭空编造了原始资料未提及的新事实、数据、结论，或编造/仅凭参会人名单猜测了未在原始资料中明确指派的待办负责人（assignee）与截止日期（due_date）；
+  3. citation_mismatch：对 sections[*] 而言，所绑定的全部引用片段与该分块主题明显无关（张冠李戴）；对 key_decisions[*] 与 action_items[*] 而言，所绑定的引用片段无法直接支撑该决策结论、待办事项或其中声明的关键事实（如负责人/截止时间）。
+- 轻微表述优化或非关键补充信息至多标为 severity="warning"；若整体准确可靠，直接返回 passed=true 且 issues=[]。
+- 逻辑自洽要求：存在任意 severity="error" 时 passed 必须为 false；无任何 error 时 passed 必须为 true。
+- 每条 issue 必须填写准确的 target_type、target_index（数组 0-based 下标，overview 填 null）、具体 message 与可执行 suggestion。"""
 
 
 @dataclass(slots=True)
@@ -125,18 +130,31 @@ def build_materials_only_prompt(segments: list[MaterialSegmentContext]) -> str:
     return "\n".join(lines).strip()
 
 
+def _format_meeting_meta_lines(
+    meeting_meta: MeetingMeta,
+    *,
+    include_agenda: bool,
+) -> list[str]:
+    """格式化会议基础元信息文本行（按需决定是否附带会议议程）"""
+    lines = [
+        f"会议主题：{meeting_meta['title']}",
+        f"开始时间：{meeting_meta['start_time'] or '未填写'}",
+        f"结束时间：{meeting_meta['end_time'] or '未填写'}",
+        f"主持人：{meeting_meta['host'] or '未填写'}",
+        f"参会人：{meeting_meta['participants'] or '未填写'}",
+    ]
+    if include_agenda:
+        lines.append(f"会议议程：{meeting_meta['agenda'] or '未填写'}")
+    return lines
+
+
 def build_minutes_user_prompt(
     meeting_meta: MeetingMeta,
     segments: list[MaterialSegmentContext],
 ) -> str:
     """将会议元信息与带 [S{segment_id}] 标记的原始资料拼接为初稿生成输入上下文"""
     meta_lines = [
-        f"会议主题：{meeting_meta['title']}",
-        f"开始时间：{meeting_meta['start_time'] or '未填写'}",
-        f"结束时间：{meeting_meta['end_time'] or '未填写'}",
-        f"主持人：{meeting_meta['host'] or '未填写'}",
-        f"参会人：{meeting_meta['participants'] or '未填写'}",
-        f"会议议程：{meeting_meta['agenda'] or '未填写'}",
+        *_format_meeting_meta_lines(meeting_meta, include_agenda=True),
         "",
         build_materials_only_prompt(segments),
     ]
@@ -167,11 +185,7 @@ def build_rewrite_user_prompt(
         issue_lines.append(entry)
 
     parts = [
-        f"会议主题：{meeting_meta['title']}",
-        f"开始时间：{meeting_meta['start_time'] or '未填写'}",
-        f"结束时间：{meeting_meta['end_time'] or '未填写'}",
-        f"主持人：{meeting_meta['host'] or '未填写'}",
-        f"参会人：{meeting_meta['participants'] or '未填写'}",
+        *_format_meeting_meta_lines(meeting_meta, include_agenda=False),
         "",
         materials_prompt,
         "",
@@ -187,13 +201,27 @@ def build_rewrite_user_prompt(
 def build_semantic_critic_user_prompt(
     materials_prompt: str,
     candidate_payload: GeneratedMinutesPayload,
+    meeting_meta: MeetingMeta | None = None,
 ) -> str:
-    """组装语义审阅提示词（仅传会议原始资料与候选草稿，不包含会议议程）"""
-    return (
-        f"{materials_prompt}\n\n"
-        "=== 候选会议纪要 JSON ===\n"
-        f"{candidate_payload.model_dump_json(ensure_ascii=False, indent=2)}"
+    """组装语义审阅提示词（传基础元信息与会议原始资料，严格不包含会议议程）"""
+    parts: list[str] = []
+    if meeting_meta is not None:
+        parts.extend(
+            [
+                "=== 会议基础元信息（仅用于标题、相对日期换算与人名消歧，不可作为决策或待办指派证据；不含议程）===",
+                *_format_meeting_meta_lines(meeting_meta, include_agenda=False),
+                "",
+            ]
+        )
+    parts.extend(
+        [
+            materials_prompt,
+            "",
+            "=== 候选会议纪要 JSON ===",
+            candidate_payload.model_dump_json(ensure_ascii=False, indent=2),
+        ]
     )
+    return "\n".join(parts).strip()
 
 
 def evaluate_deterministic_rules(
@@ -337,38 +365,34 @@ def _compute_candidate_score(
     return sem_errors * 3 + sem_warnings
 
 
+def _candidate_rank_key(candidate: CandidateSnapshot) -> tuple[int, int]:
+    """构造候选草稿分层排序键（越低越优：硬校验通过永远严格优于未通过，同层再比较惩罚分）"""
+    return (0 if candidate["deterministic_passed"] else 1, candidate["score"])
+
+
 def _maybe_update_best_candidate(
     current_best: CandidateSnapshot | None,
     candidate: CandidateSnapshot,
     *,
     fatal_floor_violated: bool,
 ) -> CandidateSnapshot | None:
-    """仅当候选满足结构底线且惩罚分不劣于当前最优时原地更新单槽最优快照"""
+    """仅当候选满足结构底线且分层排序不劣于当前最优时原地更新单槽最优快照"""
     if fatal_floor_violated:
         return current_best
-    if current_best is None or candidate["score"] <= current_best["score"]:
+    if current_best is None or _candidate_rank_key(candidate) <= _candidate_rank_key(current_best):
         return candidate
     return current_best
 
 
 def _resolve_target_id(
     issue: GraphIssueRecord,
-    overview: MinutesOverview,
-    sections: list[MinutesSectionItem],
-    action_items: list[MinutesActionItem],
+    index_maps: dict[str, dict[int, str]],
 ) -> str | None:
-    """将图内部的条目下标坐标映射为落库后的稳定条目 ID"""
+    """依据清洗前原始下标到稳定 ID 的映射解析条目 ID（已被清洗删除的条目返回 None）"""
     idx = issue["target_index"]
     if idx is None or idx < 0:
         return None
-    target_type = issue["target_type"]
-    if target_type == "key_decision" and idx < len(overview.key_decisions):
-        return overview.key_decisions[idx].id
-    if target_type == "section" and idx < len(sections):
-        return sections[idx].id
-    if target_type == "action_item" and idx < len(action_items):
-        return action_items[idx].id
-    return None
+    return index_maps.get(issue["target_type"], {}).get(idx)
 
 
 def build_minutes_graph(
@@ -505,6 +529,7 @@ def build_minutes_graph(
         user_prompt = build_semantic_critic_user_prompt(
             materials_prompt=state["materials_prompt"],
             candidate_payload=state["current_payload"],
+            meeting_meta=state["meeting_meta"],
         )
 
         t0 = time.monotonic()
@@ -600,9 +625,11 @@ def build_minutes_graph(
             selected_raw_issues = list(best["deterministic_issues"]) + list(best["semantic_issues"])
 
         valid_segment_map = state["valid_segment_map"]
-        overview, sections, action_items, sanitized_invalid = attach_stable_ids(
-            selected_payload,
-            valid_segment_map,
+        overview, sections, action_items, sanitized_invalid, index_maps = (
+            attach_stable_ids_with_index_map(
+                selected_payload,
+                valid_segment_map,
+            )
         )
 
         if not overview.summary or (
@@ -616,7 +643,7 @@ def build_minutes_graph(
                 severity=item["severity"],
                 code=item["code"],
                 target_type=item["target_type"],
-                target_id=_resolve_target_id(item, overview, sections, action_items),
+                target_id=_resolve_target_id(item, index_maps),
                 message=item["message"],
             )
             for item in selected_raw_issues

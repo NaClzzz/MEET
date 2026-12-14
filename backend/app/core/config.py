@@ -50,7 +50,8 @@ class Settings(BaseSettings):
     dashscope_base_url: str = "https://dashscope.aliyuncs.com"
     llm_provider: str = "openai_compatible"
     llm_model: str = "deepseek-v4.1-flash-1017"
-    llm_enable_thinking: bool | None = True
+    llm_enable_thinking: bool | None = False
+    minutes_llm_enable_thinking: bool | None = False
     llm_api_key: str = ""
     llm_base_url: str = ""
     chat_llm_enable_thinking: bool | None = False
@@ -68,7 +69,12 @@ class Settings(BaseSettings):
         "http://127.0.0.1:5173",
     ]
 
-    @field_validator("llm_enable_thinking", "chat_llm_enable_thinking", mode="before")
+    @field_validator(
+        "llm_enable_thinking",
+        "minutes_llm_enable_thinking",
+        "chat_llm_enable_thinking",
+        mode="before",
+    )
     @classmethod
     def parse_llm_enable_thinking(cls, value: bool | str | None) -> bool | None:
         """将空字符串环境变量解析为 None，以支持省略思考模式参数"""

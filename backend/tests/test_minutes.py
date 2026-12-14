@@ -709,6 +709,8 @@ async def test_minutes_citations_edit_filtering_deleted_snapshot_and_legacy_comp
                     c["segment_id"] for c in edited["overview"]["key_decisions"][0]["citations"]
                 ] == [orig_cite["segment_id"]]
                 assert edited["sections"][0]["citations"] == []
+                assert draft["quality_report"]["stale_after_edit"] is False
+                assert edited["quality_report"]["stale_after_edit"] is True
 
                 # 2. 删除原 Markdown 资料后查询与再次编辑 -> 原引用快照保留不报错
                 assert (

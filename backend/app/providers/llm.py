@@ -77,7 +77,7 @@ class OpenAICompatibleLLMProvider(LLMProvider):
         api_key: str,
         base_url: str,
         model: str = "deepseek-v4.1-flash-1017",
-        enable_thinking: bool | None = True,
+        enable_thinking: bool | None = False,
         client: AsyncOpenAI | None = None,
     ) -> None:
         self._api_key = api_key.strip()
@@ -352,6 +352,6 @@ def get_llm_provider() -> LLMProvider:
             api_key=settings.resolved_llm_api_key,
             base_url=settings.resolved_llm_base_url,
             model=settings.llm_model,
-            enable_thinking=settings.llm_enable_thinking,
+            enable_thinking=settings.minutes_llm_enable_thinking,
         )
     raise LLMError(f"不支持的 LLM_PROVIDER 配置: {settings.llm_provider}")

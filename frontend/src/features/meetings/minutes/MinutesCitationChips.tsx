@@ -36,7 +36,7 @@ export function MinutesCitationChips({
   if (citations.length === 0) return null
 
   return (
-    <span className={cn('inline-flex flex-wrap items-center gap-1 align-middle', className)}>
+    <div className={cn('flex flex-wrap items-center gap-1', className)}>
       {citations.map((citation) => {
         const isActive = activeSegmentId === citation.segment_id
         const label = formatCitationLabel(citation)
@@ -47,7 +47,7 @@ export function MinutesCitationChips({
             <span
               key={citation.segment_id}
               title={title}
-              className="inline-flex items-center gap-1 rounded-md border bg-muted/40 px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground"
+              className="inline-flex h-5 items-center gap-1 rounded border bg-muted/40 px-1.5 text-[10px] leading-none font-medium text-muted-foreground"
             >
               {citation.source_type === 'transcript' ? (
                 <Play className="h-2.5 w-2.5 shrink-0" />
@@ -74,7 +74,7 @@ export function MinutesCitationChips({
             title={title}
             onClick={() => onSelect?.(citation)}
             className={cn(
-              'inline-flex cursor-pointer items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium transition-colors',
+              'inline-flex h-5 cursor-pointer items-center gap-1 rounded border px-1.5 text-[10px] leading-none font-medium transition-colors',
               isActive
                 ? 'border-primary bg-primary/10 text-primary'
                 : 'border-border/80 bg-muted/40 text-muted-foreground hover:border-primary/50 hover:bg-accent hover:text-foreground',
@@ -89,6 +89,6 @@ export function MinutesCitationChips({
           </button>
         )
       })}
-    </span>
+    </div>
   )
 }
