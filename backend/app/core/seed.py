@@ -1,4 +1,4 @@
-from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import hash_password
@@ -22,26 +22,17 @@ DEMO_USERS: list[dict[str, str]] = [
 
 
 async def seed_demo_users(session: AsyncSession) -> None:
-    """幂等写入预设演示账号，已存在则跳过"""
-    existing = await session.scalars(
-        select(User.username).where(User.username.in_([u["username"] for u in DEMO_USERS]))
-    )
-    existing_names = set(existing.all())
-
-    created = False
-    for item in DEMO_USERS:
-        if item["username"] in existing_names:
-            continue
-        session.add(
-            User(
-                username=item["username"],
-                display_name=item["display_name"],
-                role=item["role"],
-                password_hash=hash_password(item["password"]),
-                is_active=True,
-            )
-        )
-        created = True
-
-    if created:
-        await session.commit()
+    """基于 PostgreSQL ON CONFLICT DO NOTHING 幂等写入预设演示账号"""
+    rows = [
+        {
+            "username": item["username"],
+            "display_name": item["display_name"],
+            "role": item["role"],
+            "password_hash": hash_password(item["password"]),
+            "is_active": True,
+        }
+        for item in DEMO_USERS
+    ]
+    stmt = pg_insert(User).values(rows).on_conflict_do_nothing(index_elements=[User.username])
+    await session.execute(stmt)
+    await session.commit()

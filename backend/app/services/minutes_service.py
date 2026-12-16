@@ -3,6 +3,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from typing import Literal, cast
+from uuid import uuid4
 
 from fastapi import HTTPException, status
 from sqlalchemy import delete, func, select, update
@@ -15,6 +16,7 @@ from app.agents.minutes_graph import (
 )
 from app.core.config import settings
 from app.core.database import async_session_factory
+from app.core.errors import AppError, sanitize_upstream_error
 from app.models.action_item import ActionItem
 from app.models.knowledge_chunk import KnowledgeChunk
 from app.models.material import Material
@@ -46,10 +48,23 @@ from app.services.meeting_service import get_owned_meeting
 
 logger = logging.getLogger(__name__)
 
+# 允许直接展示给用户的受控纪要业务提示白名单
+_SAFE_MINUTES_BUSINESS_MESSAGES = {
+    "所选资料不包含有效文本片段，无法生成纪要",
+    "生成结果未满足基本结构要求，请重试",
+}
+
 
 def _format_minutes_error(exc: Exception) -> str:
-    """格式化后台纪要生成异常文本，空消息回退为异常类名"""
-    return (str(exc).strip() or type(exc).__name__)[:1000]
+    """将后台纪要生成异常脱敏为受控可读中文提示，禁止透传原始 SDK 或底层堆栈"""
+    raw = str(exc).strip()
+    if raw in _SAFE_MINUTES_BUSINESS_MESSAGES:
+        return raw
+    return sanitize_upstream_error(
+        exc,
+        fallback="纪要生成失败，请稍后重试",
+        timeout_message="纪要生成调用模型超时，请稍后重试",
+    )[:1000]
 
 
 def _to_minutes_response(minutes: MeetingMinutes) -> MeetingMinutesResponse:
@@ -104,7 +119,7 @@ def _to_minutes_response(minutes: MeetingMinutes) -> MeetingMinutesResponse:
 
 
 async def _list_ready_material_ids(db: AsyncSession, meeting_id: int) -> list[int]:
-    """查询会议下全部已就绪资料 ID（含片段的 Markdown 或已转写完成的音视频）"""
+    """查询指定会议下所有已就绪（含片段的 Markdown 或已完成转写的音视频）资料 ID"""
     seg_count_subq = (
         select(
             MaterialSegment.material_id.label("material_id"),
@@ -114,6 +129,7 @@ async def _list_ready_material_ids(db: AsyncSession, meeting_id: int) -> list[in
         .group_by(MaterialSegment.material_id)
         .subquery()
     )
+
     stmt = (
         select(
             Material.id,
@@ -132,9 +148,7 @@ async def _list_ready_material_ids(db: AsyncSession, meeting_id: int) -> list[in
     for material_id, material_type, task_status, seg_count in rows:
         if int(seg_count) <= 0:
             continue
-        if material_type == "markdown":
-            ready_ids.append(int(material_id))
-        elif material_type in {"audio", "video"} and task_status == "completed":
+        if material_type == "markdown" or task_status == "completed":
             ready_ids.append(int(material_id))
     return ready_ids
 
@@ -144,7 +158,7 @@ async def _load_segments_for_materials(
     meeting_id: int,
     material_ids: list[int],
 ) -> list[MaterialSegmentContext]:
-    """按资料创建时间与片段序号读取指定资料的原子片段上下文列表"""
+    """加载指定会议下选定资料的全部原子片段，供纪要生成与归档切片使用"""
     if not material_ids:
         return []
     stmt = (
@@ -154,12 +168,12 @@ async def _load_segments_for_materials(
             MaterialSegment.meeting_id == meeting_id,
             MaterialSegment.material_id.in_(material_ids),
         )
-        .order_by(Material.created_at.asc(), Material.id.asc(), MaterialSegment.seq.asc())
+        .order_by(MaterialSegment.material_id.asc(), MaterialSegment.seq.asc(), MaterialSegment.id.asc())
     )
     rows = (await db.execute(stmt)).all()
     return [
         MaterialSegmentContext(
-            segment_id=int(seg.id),
+            segment_id=seg.id,
             material_id=seg.material_id,
             filename=filename,
             source_type=cast(Literal["transcript", "markdown"], seg.source_type),
@@ -174,11 +188,23 @@ async def _load_segments_for_materials(
     ]
 
 
+def _build_segment_fingerprints(
+    segments: list[MaterialSegmentContext],
+) -> dict[int, tuple[tuple[int, str | None, str | None, str], ...]]:
+    """按资料 ID 构造参与归档的片段内容指纹，用于归档阶段三复核逐字稿/文档是否发生并发变更"""
+    grouped: dict[int, list[tuple[int, str | None, str | None, str]]] = {}
+    for seg in segments:
+        grouped.setdefault(seg["material_id"], []).append(
+            (seg["segment_id"], seg["speaker"], seg["heading"], seg["text"])
+        )
+    return {mid: tuple(items) for mid, items in grouped.items()}
+
+
 async def _load_meeting_segment_map(
     db: AsyncSession,
     meeting_id: int,
 ) -> dict[int, MaterialSegmentContext]:
-    """查询指定会议下全部现存原子片段并按 segment_id 建索引表"""
+    """加载指定会议下全部现存资料片段并按 segment_id 建索引，用于编辑提交时的引用防伪校验"""
     stmt = (
         select(MaterialSegment, Material.original_filename)
         .join(Material, MaterialSegment.material_id == Material.id)
@@ -186,8 +212,8 @@ async def _load_meeting_segment_map(
     )
     rows = (await db.execute(stmt)).all()
     return {
-        int(seg.id): MaterialSegmentContext(
-            segment_id=int(seg.id),
+        seg.id: MaterialSegmentContext(
+            segment_id=seg.id,
             material_id=seg.material_id,
             filename=filename,
             source_type=cast(Literal["transcript", "markdown"], seg.source_type),
@@ -202,46 +228,43 @@ async def _load_meeting_segment_map(
     }
 
 
-def _collect_existing_citation_snapshots(minutes: MeetingMinutes) -> dict[int, MinutesCitation]:
-    """收集当前纪要记录中已持久化的引用快照，用于原资料删除后的编辑校验留存"""
-    snapshots: dict[int, MinutesCitation] = {}
+def _collect_existing_citation_snapshots(minutes: MeetingMinutes) -> dict[int, dict]:
+    """收集当前已落库纪要中的历史引用快照，用于原资料被删除后编辑保存时仍能保留合法快照"""
+    snapshots: dict[int, dict] = {}
     for decision in normalize_stored_key_decisions(minutes.key_decisions):
         for cite in decision.citations:
-            snapshots[cite.segment_id] = cite
+            snapshots.setdefault(cite.segment_id, cite.model_dump())
     for sec in minutes.sections or []:
         if isinstance(sec, dict):
             for cite in normalize_stored_citations(sec.get("citations")):
-                snapshots[cite.segment_id] = cite
+                snapshots.setdefault(cite.segment_id, cite.model_dump())
     for item in minutes.action_items_draft or []:
         if isinstance(item, dict):
             for cite in normalize_stored_citations(item.get("citations")):
-                snapshots[cite.segment_id] = cite
+                snapshots.setdefault(cite.segment_id, cite.model_dump())
     return snapshots
 
 
 def _sanitize_submitted_citations(
     submitted: list[MinutesCitation],
     live_segments: dict[int, MaterialSegmentContext],
-    existing_snapshots: dict[int, MinutesCitation],
-) -> list[dict[str, object]]:
-    """校验草稿编辑提交的引用列表：现存片段真值水合、已删资料保留既有快照、伪造引用过滤剔除"""
-    sanitized: list[dict[str, object]] = []
-    seen_ids: set[int] = set()
+    existing_snapshots: dict[int, dict],
+) -> list[dict]:
+    """校验并净化编辑提交的引用列表：仅允许本会议现存片段或已落库快照，过滤伪造引用并按真值回填"""
+    result: list[dict] = []
+    seen: set[int] = set()
     for cite in submitted:
-        seg_id = cite.segment_id
-        if seg_id in seen_ids:
+        if cite.segment_id in seen:
             continue
-        if seg_id in live_segments:
-            verified = build_citation_from_segment(live_segments[seg_id])
-        elif seg_id in existing_snapshots:
-            verified = existing_snapshots[seg_id]
-        else:
-            continue
-        seen_ids.add(seg_id)
-        sanitized.append(verified.model_dump())
-        if len(sanitized) >= MAX_CITATIONS_PER_ITEM:
+        if cite.segment_id in live_segments:
+            seen.add(cite.segment_id)
+            result.append(build_citation_from_segment(live_segments[cite.segment_id]).model_dump())
+        elif cite.segment_id in existing_snapshots:
+            seen.add(cite.segment_id)
+            result.append(dict(existing_snapshots[cite.segment_id]))
+        if len(result) >= MAX_CITATIONS_PER_ITEM:
             break
-    return sanitized
+    return result
 
 
 async def get_meeting_minutes(
@@ -264,12 +287,15 @@ async def start_minutes_generation(
     meeting_id: int,
     user_id: int,
     material_ids: list[int] | None,
-) -> tuple[MeetingMinutesResponse, list[int]]:
-    """校验选材并受理初次或覆盖重新生成纪要（受理重生成已归档纪要时立即清空旧归档）"""
-    await get_owned_meeting(db, meeting_id, user_id)
+) -> tuple[MeetingMinutesResponse, list[int], str]:
+    """按 Meeting -> MeetingMinutes 行锁互斥受理初次或覆盖重生成，签发本轮 generation_id"""
+    await get_owned_meeting(db, meeting_id, user_id, for_update=True)
 
     existing = await db.scalar(
-        select(MeetingMinutes).where(MeetingMinutes.meeting_id == meeting_id)
+        select(MeetingMinutes)
+        .where(MeetingMinutes.meeting_id == meeting_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if existing is not None and existing.status == "generating":
         raise HTTPException(
@@ -302,21 +328,25 @@ async def start_minutes_generation(
             )
         resolved_ids = deduped
 
+    generation_id = str(uuid4())
     if existing is not None:
         if existing.status == "archived":
             await db.execute(delete(ActionItem).where(ActionItem.meeting_id == meeting_id))
             await db.execute(delete(KnowledgeChunk).where(KnowledgeChunk.meeting_id == meeting_id))
             existing.archived_at = None
         existing.status = "generating"
+        existing.generation_id = generation_id
         existing.generation_stage = "PREPARING_INPUT"
         existing.quality_report = None
         existing.source_material_ids = resolved_ids
         existing.error_message = None
+        existing.updated_at = datetime.now(timezone.utc)
         minutes = existing
     else:
         minutes = MeetingMinutes(
             meeting_id=meeting_id,
             status="generating",
+            generation_id=generation_id,
             generation_stage="PREPARING_INPUT",
             quality_report=None,
             source_material_ids=resolved_ids,
@@ -329,48 +359,81 @@ async def start_minutes_generation(
         )
         db.add(minutes)
 
+    await db.flush()
+    dto = _to_minutes_response(minutes)
     await db.commit()
-    await db.refresh(minutes)
-    return _to_minutes_response(minutes), resolved_ids
+    return dto, resolved_ids, generation_id
 
 
-async def _update_minutes_stage(minutes_id: int, stage: MinutesGenerationStage) -> None:
-    """在独立短事务中更新生成中纪要的实时阶段枚举供前端轮询展示"""
+async def _update_minutes_stage(
+    minutes_id: int,
+    generation_id: str,
+    stage: MinutesGenerationStage,
+) -> None:
+    """在独立短事务内按 (minutes_id, generation_id, generating) 条件更新生成阶段"""
     async with async_session_factory() as db:
         await db.execute(
             update(MeetingMinutes)
-            .where(MeetingMinutes.id == minutes_id, MeetingMinutes.status == "generating")
+            .where(
+                MeetingMinutes.id == minutes_id,
+                MeetingMinutes.generation_id == generation_id,
+                MeetingMinutes.status == "generating",
+            )
             .values(generation_stage=stage)
         )
         await db.commit()
 
 
-async def _mark_minutes_failed(minutes_id: int, error_message: str) -> None:
-    """在独立异步会话中将纪要置为失败态、阶段置为 FAILED 并记录可读错误原因"""
+async def _mark_minutes_failed(
+    minutes_id: int,
+    generation_id: str,
+    error_message: str,
+) -> None:
+    """在独立短事务内按 (minutes_id, generation_id, generating) 条件将本轮纪要置为失败态"""
     async with async_session_factory() as db:
-        minutes = await db.scalar(select(MeetingMinutes).where(MeetingMinutes.id == minutes_id))
-        if minutes is None:
-            return
-        minutes.status = "failed"
-        minutes.generation_stage = "FAILED"
-        minutes.error_message = error_message[:1000]
+        await db.execute(
+            update(MeetingMinutes)
+            .where(
+                MeetingMinutes.id == minutes_id,
+                MeetingMinutes.generation_id == generation_id,
+                MeetingMinutes.status == "generating",
+            )
+            .values(
+                status="failed",
+                generation_stage="FAILED",
+                error_message=error_message[:1000],
+                updated_at=datetime.now(timezone.utc),
+            )
+        )
         await db.commit()
 
 
 async def run_minutes_generation(
     meeting_id: int,
     minutes_id: int,
+    generation_id: str,
     material_ids: list[int],
     llm_provider: LLMProvider,
 ) -> None:
-    """后台异步执行双层 Critic 自检 LangGraph，生成带引用纪要与质量报告并落库为 draft 状态"""
+    """后台异步执行双层 Critic 自检 LangGraph，启动前与落库前均校验 generation_id 所有权"""
     try:
         async with async_session_factory() as db:
             meeting = await db.scalar(select(Meeting).where(Meeting.id == meeting_id))
             minutes = await db.scalar(
                 select(MeetingMinutes).where(MeetingMinutes.id == minutes_id)
             )
-            if meeting is None or minutes is None:
+            if (
+                meeting is None
+                or minutes is None
+                or minutes.status != "generating"
+                or minutes.generation_id != generation_id
+            ):
+                logger.info(
+                    "跳过已失效的纪要生成任务 (meeting_id=%s, minutes_id=%s, generation_id=%s)",
+                    meeting_id,
+                    minutes_id,
+                    generation_id,
+                )
                 return
             meeting_meta = MeetingMeta(
                 title=meeting.title,
@@ -389,15 +452,37 @@ async def run_minutes_generation(
             llm_provider=llm_provider,
             meeting_meta=meeting_meta,
             segments=segments,
-            on_stage_change=lambda stage: _update_minutes_stage(minutes_id, stage),
+            on_stage_change=lambda stage: _update_minutes_stage(minutes_id, generation_id, stage),
         )
 
+        # 终态短写事务：按 Meeting -> MeetingMinutes 顺序加行锁并复核 generation_id 所有权
         async with async_session_factory() as db:
-            current = await db.scalar(
-                select(MeetingMinutes).where(MeetingMinutes.id == minutes_id)
+            locked_meeting = await db.scalar(
+                select(Meeting).where(Meeting.id == meeting_id).with_for_update()
             )
-            if current is None:
+            if locked_meeting is None:
+                await db.rollback()
                 return
+            current = await db.scalar(
+                select(MeetingMinutes)
+                .where(MeetingMinutes.id == minutes_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            if (
+                current is None
+                or current.status != "generating"
+                or current.generation_id != generation_id
+            ):
+                logger.warning(
+                    "丢弃迟到的纪要生成结果 (meeting_id=%s, minutes_id=%s, generation_id=%s)",
+                    meeting_id,
+                    minutes_id,
+                    generation_id,
+                )
+                await db.rollback()
+                return
+
             current.summary = output.overview.summary
             current.key_decisions = [item.model_dump() for item in output.overview.key_decisions]
             current.sections = [sec.model_dump() for sec in output.sections]
@@ -407,12 +492,14 @@ async def run_minutes_generation(
             current.status = "draft"
             current.error_message = None
             current.archived_at = None
+            current.updated_at = datetime.now(timezone.utc)
             await db.commit()
 
         logger.info(
-            "纪要生成完成 (meeting_id=%s, minutes_id=%s, outcome=%s, critic_rounds=%s, retry_count=%s, critic_passed=%s, exhausted=%s, selected_attempt=%s, total_ms=%s)",
+            "纪要生成完成 (meeting_id=%s, minutes_id=%s, generation_id=%s, outcome=%s, critic_rounds=%s, retry_count=%s, critic_passed=%s, exhausted=%s, selected_attempt=%s, total_ms=%s)",
             meeting_id,
             minutes_id,
+            generation_id,
             output.quality_report.outcome,
             output.quality_report.critic_rounds,
             output.quality_report.retry_count,
@@ -422,8 +509,13 @@ async def run_minutes_generation(
             output.quality_report.stage_timings_ms.total_ms,
         )
     except Exception as exc:
-        logger.exception("后台纪要生成失败 (meeting_id=%s, minutes_id=%s)", meeting_id, minutes_id)
-        await _mark_minutes_failed(minutes_id, _format_minutes_error(exc))
+        logger.exception(
+            "后台纪要生成失败 (meeting_id=%s, minutes_id=%s, generation_id=%s)",
+            meeting_id,
+            minutes_id,
+            generation_id,
+        )
+        await _mark_minutes_failed(minutes_id, generation_id, _format_minutes_error(exc))
 
 
 async def update_meeting_minutes(
@@ -432,10 +524,13 @@ async def update_meeting_minutes(
     user_id: int,
     payload: MinutesUpdateRequest,
 ) -> MeetingMinutesResponse:
-    """仅在 draft 状态下保存人工编辑后的纪要内容、校验并过滤引用快照及补齐缺失条目 ID"""
-    await get_owned_meeting(db, meeting_id, user_id)
+    """按 Meeting -> MeetingMinutes 行锁互斥保存草稿态人工编辑内容并净化引用快照"""
+    await get_owned_meeting(db, meeting_id, user_id, for_update=True)
     minutes = await db.scalar(
-        select(MeetingMinutes).where(MeetingMinutes.meeting_id == meeting_id)
+        select(MeetingMinutes)
+        .where(MeetingMinutes.meeting_id == meeting_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if minutes is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="会议纪要不存在")
@@ -501,9 +596,11 @@ async def update_meeting_minutes(
     minutes.action_items_draft = next_action_items
     if next_content != previous_content and isinstance(minutes.quality_report, dict):
         minutes.quality_report = {**minutes.quality_report, "stale_after_edit": True}
+    minutes.updated_at = datetime.now(timezone.utc)
+    await db.flush()
+    dto = _to_minutes_response(minutes)
     await db.commit()
-    await db.refresh(minutes)
-    return _to_minutes_response(minutes)
+    return dto
 
 
 async def archive_meeting_minutes(
@@ -513,7 +610,7 @@ async def archive_meeting_minutes(
     embedding_provider: EmbeddingProvider,
     is_disconnected: Callable[[], Awaitable[bool]] | None = None,
 ) -> MeetingMinutesResponse:
-    """同步一键归档：释放读事务后执行受超时保护的分批向量化，再在短写事务内原子落库"""
+    """三阶段同步一键归档：记录输入快照并释放读事务 -> 锁外分批向量化 -> 锁 Meeting->Minutes 复核快照落库"""
     meeting = await get_owned_meeting(db, meeting_id, user_id)
     minutes = await db.scalar(
         select(MeetingMinutes).where(MeetingMinutes.meeting_id == meeting_id)
@@ -526,17 +623,33 @@ async def archive_meeting_minutes(
             detail="仅待修订状态的纪要允许归档",
         )
 
-    meeting_title = meeting.title
+    expected_meeting_title = meeting.title
+    expected_minutes_id = minutes.id
     expected_updated_at = minutes.updated_at
     dto = _to_minutes_response(minutes)
+    # 归档前校验待办字段长度与数据库 VARCHAR(64) 对齐，防止历史超长草稿触发 500
+    for idx, item in enumerate(dto.action_items):
+        if (
+            len(item.id) > 64
+            or (item.assignee is not None and len(item.assignee) > 64)
+            or (item.due_date is not None and len(item.due_date) > 64)
+        ):
+            raise AppError(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                code="VALIDATION_ERROR",
+                message="待办事项的负责人、截止时间或标识不能超过 64 个字符，请先编辑修订后再归档",
+                fields=[{"field": f"action_items.{idx}", "message": "字段长度不能超过 64 个字符"}],
+            )
     # 仅读取仍存在的 source_material_ids 对应片段，期间被删除的资料自动跳过
     segments = await _load_segments_for_materials(db, meeting_id, dto.source_material_ids)
+    initial_fingerprints = _build_segment_fingerprints(segments)
+    initial_material_ids = sorted(initial_fingerprints.keys())
     # 调用外部 Embedding 前主动结束读事务并归还连接，避免长事务占用连接池
     await db.rollback()
 
     chunk_drafts = build_meeting_knowledge_chunks(
         meeting_id=meeting_id,
-        meeting_title=meeting_title,
+        meeting_title=expected_meeting_title,
         overview=dto.overview,
         sections=dto.sections,
         segments=segments,
@@ -553,15 +666,21 @@ async def archive_meeting_minutes(
             meeting_id,
             settings.archive_embedding_timeout_seconds,
         )
-        raise HTTPException(
+        raise AppError(
             status_code=status.HTTP_504_GATEWAY_TIMEOUT,
-            detail="归档向量化超时，请稍后重试",
+            code="GATEWAY_TIMEOUT",
+            message="归档向量化超时，请稍后重试",
         ) from exc
     except Exception as exc:
         logger.exception("纪要归档向量化失败 (meeting_id=%s)", meeting_id)
-        raise HTTPException(
+        raise AppError(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"归档向量化失败：{_format_minutes_error(exc)}",
+            code="BAD_GATEWAY",
+            message=sanitize_upstream_error(
+                exc,
+                fallback="归档向量化失败，请稍后重试",
+                timeout_message="归档向量化超时，请稍后重试",
+            ),
         ) from exc
 
     if is_disconnected is not None and await is_disconnected():
@@ -571,15 +690,23 @@ async def archive_meeting_minutes(
             detail="客户端已取消归档请求",
         )
 
-    # 独立短写事务：加行锁复核纪要状态与版本，原子替换待办与知识切片并切换为 archived
+    # 阶段三独立短写事务：按 Meeting -> MeetingMinutes 顺序加锁并复核输入快照
+    locked_meeting = await get_owned_meeting(db, meeting_id, user_id, for_update=True)
     locked_minutes = await db.scalar(
         select(MeetingMinutes)
         .where(MeetingMinutes.meeting_id == meeting_id)
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if locked_minutes is None:
         await db.rollback()
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="会议纪要不存在")
+    if locked_minutes.id != expected_minutes_id:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="归档期间纪要已重新生成，请刷新后重试",
+        )
     if locked_minutes.status != "draft":
         await db.rollback()
         raise HTTPException(
@@ -592,6 +719,43 @@ async def archive_meeting_minutes(
             status_code=status.HTTP_409_CONFLICT,
             detail="归档期间纪要内容已变更，请刷新后重试",
         )
+    if locked_meeting.title != expected_meeting_title:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="归档期间会议主题已变更，请刷新后重试",
+        )
+
+    # 复核参与归档的原始资料与片段：已删资料成对剔除切片与向量平滑跳过，现存资料片段变更则 409
+    alive_material_ids: set[int] = set()
+    if initial_material_ids:
+        alive_rows = (
+            await db.scalars(
+                select(Material.id).where(
+                    Material.meeting_id == meeting_id,
+                    Material.id.in_(initial_material_ids),
+                )
+            )
+        ).all()
+        alive_material_ids = {int(mid) for mid in alive_rows}
+        if alive_material_ids:
+            current_segments = await _load_segments_for_materials(
+                db, meeting_id, sorted(alive_material_ids)
+            )
+            current_fingerprints = _build_segment_fingerprints(current_segments)
+            for mid in alive_material_ids:
+                if current_fingerprints.get(mid) != initial_fingerprints.get(mid):
+                    await db.rollback()
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="归档期间原始资料内容已变更，请刷新后重试",
+                    )
+
+    filtered_pairs = [
+        (chunk, vector)
+        for chunk, vector in zip(chunk_drafts, vectors, strict=True)
+        if chunk.material_id is None or chunk.material_id in alive_material_ids
+    ]
 
     await db.execute(delete(ActionItem).where(ActionItem.meeting_id == meeting_id))
     await db.execute(delete(KnowledgeChunk).where(KnowledgeChunk.meeting_id == meeting_id))
@@ -609,7 +773,7 @@ async def archive_meeting_minutes(
             )
         )
 
-    for chunk, vector in zip(chunk_drafts, vectors, strict=True):
+    for chunk, vector in filtered_pairs:
         db.add(
             KnowledgeChunk(
                 meeting_id=chunk.meeting_id,
@@ -625,12 +789,15 @@ async def archive_meeting_minutes(
             )
         )
 
+    now = datetime.now(timezone.utc)
     locked_minutes.status = "archived"
-    locked_minutes.archived_at = datetime.now(timezone.utc)
+    locked_minutes.archived_at = now
     locked_minutes.error_message = None
+    locked_minutes.updated_at = now
+    await db.flush()
+    result_dto = _to_minutes_response(locked_minutes)
     await db.commit()
-    await db.refresh(locked_minutes)
-    return _to_minutes_response(locked_minutes)
+    return result_dto
 
 
 async def unarchive_meeting_minutes(
@@ -638,10 +805,13 @@ async def unarchive_meeting_minutes(
     meeting_id: int,
     user_id: int,
 ) -> MeetingMinutesResponse:
-    """解除归档：同一事务内清空该会议待办与向量切片并退回 draft 状态"""
-    await get_owned_meeting(db, meeting_id, user_id)
+    """按 Meeting -> MeetingMinutes 行锁互斥解除归档：清空该会议待办与向量切片并退回 draft"""
+    await get_owned_meeting(db, meeting_id, user_id, for_update=True)
     minutes = await db.scalar(
-        select(MeetingMinutes).where(MeetingMinutes.meeting_id == meeting_id)
+        select(MeetingMinutes)
+        .where(MeetingMinutes.meeting_id == meeting_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if minutes is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="会议纪要不存在")
@@ -655,9 +825,11 @@ async def unarchive_meeting_minutes(
     await db.execute(delete(KnowledgeChunk).where(KnowledgeChunk.meeting_id == meeting_id))
     minutes.status = "draft"
     minutes.archived_at = None
+    minutes.updated_at = datetime.now(timezone.utc)
+    await db.flush()
+    dto = _to_minutes_response(minutes)
     await db.commit()
-    await db.refresh(minutes)
-    return _to_minutes_response(minutes)
+    return dto
 
 
 async def delete_meeting_minutes(
@@ -665,10 +837,13 @@ async def delete_meeting_minutes(
     meeting_id: int,
     user_id: int,
 ) -> None:
-    """删除非生成中的会议纪要并清理该会议关联的待办与向量切片"""
-    await get_owned_meeting(db, meeting_id, user_id)
+    """按 Meeting -> MeetingMinutes 行锁互斥删除非生成中的会议纪要并清理关联待办与向量切片"""
+    await get_owned_meeting(db, meeting_id, user_id, for_update=True)
     minutes = await db.scalar(
-        select(MeetingMinutes).where(MeetingMinutes.meeting_id == meeting_id)
+        select(MeetingMinutes)
+        .where(MeetingMinutes.meeting_id == meeting_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if minutes is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="会议纪要不存在")
@@ -684,14 +859,16 @@ async def delete_meeting_minutes(
 
 
 async def recover_interrupted_minutes(db: AsyncSession) -> int:
-    """服务启动时将遗留中断的 generating 纪要记录收敛为 failed、阶段置为 FAILED 以便重试"""
+    """单应用 Worker 冷启动恢复：将遗留中断的 generating 纪要收敛为 failed 并清空 generation_id"""
     result = await db.execute(
         update(MeetingMinutes)
         .where(MeetingMinutes.status == "generating")
         .values(
             status="failed",
+            generation_id=None,
             generation_stage="FAILED",
             error_message="服务重启导致纪要生成中断，请点击重新生成",
+            updated_at=datetime.now(timezone.utc),
         )
     )
     await db.commit()

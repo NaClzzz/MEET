@@ -1,5 +1,6 @@
 import { Layers, Plus } from 'lucide-react'
 import { Link } from 'react-router'
+import { QueryErrorState } from '@/components/QueryErrorState'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -12,6 +13,7 @@ interface ScopeSidebarProps {
   meetings: ChatMeetingScopeItem[]
   isLoading: boolean
   isError: boolean
+  error?: unknown
   selectedMeetingIds: number[]
   canResetChat: boolean
   onNewChat: () => void
@@ -25,6 +27,7 @@ export function ScopeSidebar({
   meetings,
   isLoading,
   isError,
+  error,
   selectedMeetingIds,
   canResetChat,
   onNewChat,
@@ -57,12 +60,13 @@ export function ScopeSidebar({
             <Skeleton className="h-8 w-full" />
           </div>
         ) : isError ? (
-          <div className="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-sm text-muted-foreground">
-            <span>加载已归档会议失败</span>
-            <Button type="button" size="xs" variant="outline" onClick={onRetry}>
-              重试
-            </Button>
-          </div>
+          <QueryErrorState
+            compact
+            error={error}
+            fallbackMessage="加载已归档会议失败"
+            onRetry={onRetry}
+            className="flex-1"
+          />
         ) : meetings.length === 0 ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 p-4 text-center">
             <span className="text-sm text-muted-foreground">暂无已归档会议</span>

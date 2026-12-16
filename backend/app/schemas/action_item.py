@@ -40,8 +40,8 @@ class ActionItemCreate(BaseModel):
 
     meeting_id: int = Field(gt=0)
     title: str
-    assignee: str | None = None
-    due_date: str | None = None
+    assignee: str | None = Field(default=None, max_length=64)
+    due_date: str | None = Field(default=None, max_length=64)
 
     @field_validator("title")
     @classmethod

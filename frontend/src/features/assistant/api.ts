@@ -9,7 +9,7 @@ export interface StreamChatHandlers {
   onSources?: (items: ChatSourceItem[]) => void
   onDelta?: (content: string) => void
   onDone?: () => void
-  onError?: (message: string) => void
+  onError?: (message: string, requestId?: string | null) => void
 }
 
 /** 查询当前用户已归档且具备知识切片的会议范围列表 */
@@ -37,6 +37,9 @@ export async function streamChat(
       try {
         parsed = JSON.parse(data) as Record<string, unknown>
       } catch {
+        if (event === 'error') {
+          handlers.onError?.('生成回答失败，请稍后重试', null)
+        }
         return
       }
 
@@ -54,7 +57,11 @@ export async function streamChat(
           typeof parsed.message === 'string' && parsed.message.trim()
             ? parsed.message.trim()
             : '生成回答失败，请稍后重试'
-        handlers.onError?.(message)
+        const requestId =
+          typeof parsed.request_id === 'string' && parsed.request_id.trim()
+            ? parsed.request_id.trim()
+            : null
+        handlers.onError?.(message, requestId)
       }
     },
   })

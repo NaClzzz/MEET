@@ -1,7 +1,6 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery } from '@tanstack/react-query'
 import { http } from '@/lib/http'
-import { useAssistantStore } from '@/stores/assistantStore'
-import { useAuthStore } from '@/stores/authStore'
+import { establishAuthSession, getCurrentSessionEpoch, isCurrentSessionEpoch } from '@/lib/session'
 import type { DemoUser, LoginFormValues, TokenResponse, User } from '@/types/auth'
 
 /** 获取可用的演示账号清单 */
@@ -42,30 +41,26 @@ export function useCurrentUserQuery(enabled: boolean) {
   })
 }
 
-/** 登录变更 Hook */
+/** 登录变更 Hook（捕获发起代次，避免迟到回调覆盖用户后续退出或切换） */
 export function useLoginMutation() {
-  const queryClient = useQueryClient()
-  const setAuth = useAuthStore((s) => s.setAuth)
   return useMutation({
     mutationFn: loginWithPassword,
-    onSuccess: (data) => {
-      queryClient.clear()
-      useAssistantStore.getState().resetAll()
-      setAuth(data.access_token, data.user)
+    onMutate: () => ({ epoch: getCurrentSessionEpoch() }),
+    onSuccess: (data, _variables, context) => {
+      if (context && !isCurrentSessionEpoch(context.epoch)) return
+      establishAuthSession(data.access_token, data.user)
     },
   })
 }
 
-/** 演示账号切换 Hook */
+/** 演示账号切换 Hook（捕获发起代次，避免迟到回调覆盖用户后续退出或再次切换） */
 export function useDemoSwitchMutation() {
-  const queryClient = useQueryClient()
-  const setAuth = useAuthStore((s) => s.setAuth)
   return useMutation({
     mutationFn: switchDemoAccount,
-    onSuccess: (data) => {
-      queryClient.clear()
-      useAssistantStore.getState().resetAll()
-      setAuth(data.access_token, data.user)
+    onMutate: () => ({ epoch: getCurrentSessionEpoch() }),
+    onSuccess: (data, _variables, context) => {
+      if (context && !isCurrentSessionEpoch(context.epoch)) return
+      establishAuthSession(data.access_token, data.user)
     },
   })
 }

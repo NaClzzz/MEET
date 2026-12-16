@@ -1,10 +1,12 @@
 import { useQuery } from '@tanstack/react-query'
 import { ExternalLink, FileText, Play, RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { QueryErrorState } from '@/components/QueryErrorState'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { requestMaterialAccessToken, useMaterialSegmentsQuery } from '@/features/meetings/api'
 import { formatDurationMs } from '@/features/meetings/utils'
+import { toApiError } from '@/lib/apiError'
 import { cn } from '@/lib/utils'
 import type { MaterialItem, MinutesCitation } from '@/types/meeting'
 
@@ -20,6 +22,7 @@ interface MinutesSourcePanelProps {
   meetingId: number
   materials: MaterialItem[]
   materialsLoadError?: boolean
+  materialsError?: unknown
   onRetryMaterials?: () => void
   sourceMaterialIds: number[]
   activeCitation: MinutesCitation | null
@@ -33,6 +36,7 @@ export function MinutesSourcePanel({
   meetingId,
   materials,
   materialsLoadError = false,
+  materialsError,
   onRetryMaterials,
   sourceMaterialIds,
   activeCitation,
@@ -46,6 +50,7 @@ export function MinutesSourcePanel({
 
   const [manualMaterialId, setManualMaterialId] = useState<number | null>(null)
   const [localHighlightId, setLocalHighlightId] = useState<number | null>(null)
+  const [mediaErrorUrl, setMediaErrorUrl] = useState<string | null>(null)
 
   const materialMap = useMemo(() => new Map(materials.map((m) => [m.id, m])), [materials])
 
@@ -167,6 +172,24 @@ export function MinutesSourcePanel({
   }, [highlightedSegmentId, citationNonce, segmentsQuery.data])
 
   const segments = segmentsQuery.data ?? []
+  const currentMediaUrl = accessTokenQuery.data?.content_url ?? null
+  const isMediaLoadError = mediaErrorUrl !== null && mediaErrorUrl === currentMediaUrl
+
+  /** 媒体播放失败（如票据过期）时记录当前播放位置并进入重载提示态 */
+  const handleMediaError = (materialId: number) => {
+    if (!currentMediaUrl) return
+    const currentSec = mediaRef.current?.currentTime ?? 0
+    if (currentSec > 0) {
+      pendingSeekRef.current = { materialId, seconds: currentSec, autoPlay: false }
+    }
+    setMediaErrorUrl(currentMediaUrl)
+  }
+
+  /** 重新签发短效访问票据并恢复播放器 */
+  const handleReloadMedia = () => {
+    setMediaErrorUrl(null)
+    void accessTokenQuery.refetch()
+  }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -227,9 +250,11 @@ export function MinutesSourcePanel({
       {materialsLoadError ? (
         <div className="flex flex-1 flex-col gap-3 overflow-y-auto p-4">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs text-destructive">加载资料列表失败</span>
+            <span className="text-xs text-destructive">
+              {toApiError(materialsError, '加载资料列表失败').message}
+            </span>
             {onRetryMaterials && (
-              <Button type="button" variant="outline" size="sm" onClick={onRetryMaterials}>
+              <Button type="button" variant="outline" size="xs" onClick={onRetryMaterials}>
                 <RefreshCw className="h-3 w-3" />
                 重试
               </Button>
@@ -278,29 +303,52 @@ export function MinutesSourcePanel({
         </div>
       ) : (
         <>
-          {/* 音视频紧凑播放器（按资料 ID 隔离 DOM 生命周期） */}
-          {isMediaMaterial && accessTokenQuery.data && (
-            <div className="shrink-0 border-b bg-muted/20 px-4 py-2.5">
-              {selectedMaterial.material_type === 'video' ? (
-                <video
-                  key={selectedMaterial.id}
-                  ref={mediaRef}
-                  controls
-                  onLoadedMetadata={() => handleLoadedMetadata(selectedMaterial.id)}
-                  className="max-h-44 w-full rounded-md bg-black"
-                  src={accessTokenQuery.data.content_url}
-                />
-              ) : (
-                <audio
-                  key={selectedMaterial.id}
-                  ref={mediaRef}
-                  controls
-                  onLoadedMetadata={() => handleLoadedMetadata(selectedMaterial.id)}
-                  className="h-9 w-full"
-                  src={accessTokenQuery.data.content_url}
-                />
-              )}
+          {/* 音视频紧凑播放器（按资料 ID 隔离 DOM 生命周期，票据失败或过期支持局部重载且不阻塞片段浏览） */}
+          {isMediaMaterial && (accessTokenQuery.isError || isMediaLoadError) ? (
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b bg-destructive/5 px-4 py-2 text-xs text-destructive">
+              <span className="truncate">
+                {accessTokenQuery.isError
+                  ? `播放器加载失败：${toApiError(accessTokenQuery.error, '无法获取访问票据').message}`
+                  : '媒体加载失败，访问票据可能已过期'}
+              </span>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={accessTokenQuery.isFetching}
+                onClick={handleReloadMedia}
+              >
+                <RefreshCw className="h-3 w-3" />
+                重新加载
+              </Button>
             </div>
+          ) : (
+            isMediaMaterial &&
+            currentMediaUrl && (
+              <div className="shrink-0 border-b bg-muted/20 px-4 py-2.5">
+                {selectedMaterial.material_type === 'video' ? (
+                  <video
+                    key={selectedMaterial.id}
+                    ref={mediaRef}
+                    controls
+                    onError={() => handleMediaError(selectedMaterial.id)}
+                    onLoadedMetadata={() => handleLoadedMetadata(selectedMaterial.id)}
+                    className="max-h-44 w-full rounded-md bg-black"
+                    src={currentMediaUrl}
+                  />
+                ) : (
+                  <audio
+                    key={selectedMaterial.id}
+                    ref={mediaRef}
+                    controls
+                    onError={() => handleMediaError(selectedMaterial.id)}
+                    onLoadedMetadata={() => handleLoadedMetadata(selectedMaterial.id)}
+                    className="h-9 w-full"
+                    src={currentMediaUrl}
+                  />
+                )}
+              </div>
+            )
           )}
 
           {/* 片段列表独立滚动区 */}
@@ -310,7 +358,12 @@ export function MinutesSourcePanel({
                 正在加载原文片段...
               </div>
             ) : segmentsQuery.isError ? (
-              <div className="py-10 text-center text-xs text-destructive">加载原文片段失败</div>
+              <QueryErrorState
+                compact
+                error={segmentsQuery.error}
+                fallbackMessage="加载原文片段失败"
+                onRetry={() => void segmentsQuery.refetch()}
+              />
             ) : segments.length === 0 ? (
               <div className="py-10 text-center text-xs text-muted-foreground">暂无原文片段</div>
             ) : (

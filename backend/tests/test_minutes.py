@@ -598,7 +598,11 @@ async def test_archive_releases_db_connection_and_enforces_timeout_and_version(
                     headers=lin_headers,
                 )
                 assert conflict_res.status_code == 409
-                assert "已变更" in conflict_res.json()["detail"]
+                conflict_body = conflict_res.json()
+                assert "detail" not in conflict_body
+                assert conflict_body["code"] == "CONFLICT"
+                assert "已变更" in conflict_body["message"]
+                assert conflict_body["request_id"] == conflict_res.headers["X-Request-Id"]
 
                 # 3. 无并发冲突时正常归档成功，且等待 Embedding 期间连接池借出数始终为 0
                 spy_embedding.on_embed = None

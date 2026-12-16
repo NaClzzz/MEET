@@ -421,12 +421,12 @@ class MinutesSectionUpdateItem(BaseModel):
 
 
 class MinutesActionItemUpdate(BaseModel):
-    """编辑提交的单条待办校验模型（title 必填，缺失 id 自动补齐）"""
+    """编辑提交的单条待办校验模型（title 必填，缺失 id 自动补齐，字段长度对齐归档表）"""
 
-    id: str = Field(default_factory=generate_action_item_id)
+    id: str = Field(default_factory=generate_action_item_id, max_length=64)
     title: str
-    assignee: str | None = None
-    due_date: str | None = None
+    assignee: str | None = Field(default=None, max_length=64)
+    due_date: str | None = Field(default=None, max_length=64)
     citations: list[MinutesCitation] = Field(default_factory=list)
 
     @field_validator("id", mode="before")
@@ -590,6 +590,20 @@ def hydrate_citation_ids(
     return hydrated, invalid_count
 
 
+# 归档待办元信息字段最大长度（与 action_items 表 VARCHAR(64) 对齐）
+MAX_ACTION_META_LENGTH = 64
+
+
+def _clamp_action_meta(value: str | None) -> str | None:
+    """规整并截断 AI 自动生成的待办负责人或截止时间，确保不超过归档表 64 字符上限"""
+    if not value:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    return cleaned[:MAX_ACTION_META_LENGTH]
+
+
 def attach_stable_ids_with_index_map(
     generated: GeneratedMinutesPayload,
     valid_segment_map: Mapping[int, Mapping[str, Any]] | None = None,
@@ -661,8 +675,8 @@ def attach_stable_ids_with_index_map(
             MinutesActionItem(
                 id=item_id,
                 title=item.title.strip(),
-                assignee=(item.assignee.strip() or None) if item.assignee else None,
-                due_date=(item.due_date.strip() or None) if item.due_date else None,
+                assignee=_clamp_action_meta(item.assignee),
+                due_date=_clamp_action_meta(item.due_date),
                 citations=citations,
             )
         )

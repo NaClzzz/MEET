@@ -1,6 +1,8 @@
 import { Plus, Trash2 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
+import { toast } from 'sonner'
+import { QueryErrorState } from '@/components/QueryErrorState'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -16,15 +18,22 @@ import { MaterialsTab } from '@/features/meetings/MaterialsTab'
 import { MeetingCreateDialog } from '@/features/meetings/MeetingCreateDialog'
 import { MeetingInfoTab } from '@/features/meetings/MeetingInfoTab'
 import { TranscriptionsTab } from '@/features/meetings/TranscriptionsTab'
-import { MinutesTab } from '@/features/meetings/minutes/MinutesTab'
 import {
   useDeleteMeetingMutation,
   useMeetingDetailQuery,
   useMeetingsQuery,
 } from '@/features/meetings/api'
+import { MinutesTab } from '@/features/meetings/minutes/MinutesTab'
 import { formatMeetingRange } from '@/features/meetings/utils'
+import { toApiError } from '@/lib/apiError'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/authStore'
+
+/** 删除会议弹窗固定的目标会议快照 */
+interface DeleteMeetingTarget {
+  id: number
+  title: string
+}
 
 /** 会议工作台详情 Tab 配置 */
 const MEETING_TABS = [
@@ -54,7 +63,7 @@ function MeetingsWorkbench() {
   const [searchParams, setSearchParams] = useSearchParams()
   const [searchText, setSearchText] = useState('')
   const [createOpen, setCreateOpen] = useState(false)
-  const [deleteOpen, setDeleteOpen] = useState(false)
+  const [deleteTarget, setDeleteTarget] = useState<DeleteMeetingTarget | null>(null)
 
   const urlMeetingId = parseMeetingId(searchParams.get('meetingId'))
   const activeTab = parseMeetingTab(searchParams.get('tab'))
@@ -68,6 +77,11 @@ function MeetingsWorkbench() {
     : urlMeetingId !== null && meetings.some((m) => m.id === urlMeetingId)
       ? urlMeetingId
       : (meetings[0]?.id ?? null)
+
+  const resolvedMeetingIdRef = useRef<number | null>(resolvedMeetingId)
+  useEffect(() => {
+    resolvedMeetingIdRef.current = resolvedMeetingId
+  }, [resolvedMeetingId])
 
   /** 统一更新 URL 中的 meetingId 与 tab 查询参数 */
   const updateUrlState = (
@@ -86,6 +100,12 @@ function MeetingsWorkbench() {
       params.set('tab', next.tab)
     }
     setSearchParams(params, { replace })
+  }
+
+  /** 安全切换当前会议的 Tab（若用户已切换至其他会议则忽略迟到导航） */
+  const openTabForMeeting = (meetingId: number, tab: MeetingTabKey) => {
+    if (resolvedMeetingIdRef.current !== meetingId) return
+    updateUrlState({ meetingId, tab })
   }
 
   useEffect(() => {
@@ -109,12 +129,19 @@ function MeetingsWorkbench() {
   const detailQuery = useMeetingDetailQuery(resolvedMeetingId)
   const activeMeeting = detailQuery.data ?? meetings.find((m) => m.id === resolvedMeetingId) ?? null
 
-  /** 确认删除当前会议 */
+  /** 确认删除弹窗锁定的目标会议 */
   const handleConfirmDelete = async () => {
-    if (!activeMeeting) return
-    await deleteMutation.mutateAsync(activeMeeting.id)
-    setDeleteOpen(false)
-    updateUrlState({ meetingId: null, tab: activeTab }, true)
+    if (!deleteTarget || deleteMutation.isPending) return
+    const targetId = deleteTarget.id
+    try {
+      await deleteMutation.mutateAsync(targetId)
+      setDeleteTarget(null)
+      if (resolvedMeetingIdRef.current === targetId) {
+        updateUrlState({ meetingId: null, tab: activeTab }, true)
+      }
+    } catch (error) {
+      toast.error(toApiError(error, '删除会议失败，请稍后重试').message)
+    }
   }
 
   return (
@@ -135,6 +162,13 @@ function MeetingsWorkbench() {
         <div className="flex-1 overflow-y-auto p-2">
           {meetingsQuery.isLoading ? (
             <div className="py-10 text-center text-sm text-muted-foreground">正在加载...</div>
+          ) : meetingsQuery.isError ? (
+            <QueryErrorState
+              compact
+              error={meetingsQuery.error}
+              fallbackMessage="加载会议列表失败"
+              onRetry={() => void meetingsQuery.refetch()}
+            />
           ) : meetings.length === 0 ? (
             <div className="py-10 text-center text-sm text-muted-foreground">暂无会议</div>
           ) : (
@@ -187,7 +221,9 @@ function MeetingsWorkbench() {
                 variant="ghost"
                 size="sm"
                 className="shrink-0 text-destructive hover:text-destructive"
-                onClick={() => setDeleteOpen(true)}
+                onClick={() =>
+                  setDeleteTarget({ id: activeMeeting.id, title: activeMeeting.title })
+                }
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 删除
@@ -210,15 +246,23 @@ function MeetingsWorkbench() {
           </div>
 
           <TabsContent value="info" className="min-h-0 flex-1 overflow-y-auto p-6">
-            <MeetingInfoTab key={activeMeeting.id} meeting={activeMeeting} />
+            {detailQuery.isError && !detailQuery.data ? (
+              <QueryErrorState
+                bordered
+                error={detailQuery.error}
+                fallbackMessage="加载会议详情失败"
+                onRetry={() => void detailQuery.refetch()}
+              />
+            ) : (
+              <MeetingInfoTab key={activeMeeting.id} meeting={activeMeeting} />
+            )}
           </TabsContent>
 
           <TabsContent value="materials" className="min-h-0 flex-1 overflow-y-auto p-6">
             <MaterialsTab
+              key={activeMeeting.id}
               meetingId={activeMeeting.id}
-              onOpenTranscriptions={() =>
-                updateUrlState({ meetingId: activeMeeting.id, tab: 'transcriptions' })
-              }
+              onOpenTranscriptions={() => openTabForMeeting(activeMeeting.id, 'transcriptions')}
             />
           </TabsContent>
 
@@ -230,15 +274,19 @@ function MeetingsWorkbench() {
             <MinutesTab
               key={activeMeeting.id}
               meetingId={activeMeeting.id}
-              onOpenMaterials={() =>
-                updateUrlState({ meetingId: activeMeeting.id, tab: 'materials' })
-              }
-              onOpenTranscriptions={() =>
-                updateUrlState({ meetingId: activeMeeting.id, tab: 'transcriptions' })
-              }
+              onOpenMaterials={() => openTabForMeeting(activeMeeting.id, 'materials')}
+              onOpenTranscriptions={() => openTabForMeeting(activeMeeting.id, 'transcriptions')}
             />
           </TabsContent>
         </Tabs>
+      ) : meetingsQuery.isError ? (
+        <div className="flex flex-1 items-center justify-center p-6">
+          <QueryErrorState
+            error={meetingsQuery.error}
+            fallbackMessage="加载会议工作台失败"
+            onRetry={() => void meetingsQuery.refetch()}
+          />
+        </div>
       ) : (
         <div className="flex flex-1 items-center justify-center p-6 text-sm text-muted-foreground">
           选择或新建会议
@@ -253,23 +301,33 @@ function MeetingsWorkbench() {
         }}
       />
 
-      <Dialog open={deleteOpen} onOpenChange={setDeleteOpen}>
+      <Dialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !deleteMutation.isPending) setDeleteTarget(null)
+        }}
+      >
         <DialogContent className="sm:max-w-sm">
           <DialogHeader>
             <DialogTitle>删除会议</DialogTitle>
           </DialogHeader>
           <p className="text-sm text-muted-foreground">
-            确认删除「{activeMeeting?.title}」及其全部关联资料？删除后不可恢复。
+            确认删除「{deleteTarget?.title}」及其全部关联资料？删除后不可恢复。
           </p>
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setDeleteOpen(false)}>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={deleteMutation.isPending}
+              onClick={() => setDeleteTarget(null)}
+            >
               取消
             </Button>
             <Button
               type="button"
               variant="destructive"
               disabled={deleteMutation.isPending}
-              onClick={handleConfirmDelete}
+              onClick={() => void handleConfirmDelete()}
             >
               {deleteMutation.isPending ? '删除中...' : '确认删除'}
             </Button>

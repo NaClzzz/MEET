@@ -1,3 +1,4 @@
+import asyncio
 import codecs
 import mimetypes
 from dataclasses import dataclass
@@ -10,9 +11,11 @@ from python_multipart import multipart
 from python_multipart.exceptions import FormParserError
 from python_multipart.multipart import parse_options_header
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.errors import AppError
 from app.core.security import create_material_access_token, verify_material_access_token
 from app.models.material import Material
 from app.models.material_segment import MaterialSegment
@@ -418,6 +421,19 @@ async def list_materials(
     ]
 
 
+def _is_meeting_foreign_key_violation(exc: IntegrityError) -> bool:
+    """判断数据库 IntegrityError 是否由所属会议已被并发删除的外键约束 23503 引起"""
+    orig = getattr(exc, "orig", None)
+    driver_exc = getattr(exc, "driver_exception", None) or orig
+    sqlstate = getattr(driver_exc, "sqlstate", None) or getattr(orig, "sqlstate", None) or getattr(
+        orig, "pgcode", None
+    )
+    if sqlstate != "23503":
+        return False
+    detail_text = f"{driver_exc} {orig} {exc}".lower()
+    return "meeting" in detail_text
+
+
 async def _persist_uploaded_material(
     db: AsyncSession,
     storage: StorageProvider,
@@ -426,47 +442,72 @@ async def _persist_uploaded_material(
     uploader_name: str,
     meta: _StreamedUploadMeta,
 ) -> MaterialItem:
-    """在短事务内写入资料记录与 Markdown 原子片段，失败时回滚并清理已落盘文件"""
-    material = Material(
-        meeting_id=meeting_id,
-        uploaded_by=user_id,
-        original_filename=meta.raw_name,
-        material_type=meta.material_type,
-        mime_type=meta.mime_type,
-        file_size=meta.stored.file_size,
-        storage_key=meta.stored.storage_key,
-    )
-    db.add(material)
-    segment_count = 0
+    """先在事务外解析 Markdown，再在锁 Meeting 的短事务内落库；仅提交前失败才清理已落盘文件"""
+    parsed_segments = []
     try:
-        await db.flush()
         if meta.material_type == "markdown":
             local_path = storage.resolve_local_path(meta.stored.storage_key)
-            markdown_text = local_path.read_text(encoding="utf-8", errors="replace")
+            markdown_text = await asyncio.to_thread(
+                local_path.read_text,
+                encoding="utf-8",
+                errors="replace",
+            )
             parsed_segments = parse_markdown_segments(markdown_text)
-            for idx, seg in enumerate(parsed_segments):
-                db.add(
-                    MaterialSegment(
-                        meeting_id=meeting_id,
-                        material_id=material.id,
-                        seq=idx,
-                        source_type="markdown",
-                        speaker=None,
-                        start_ms=None,
-                        end_ms=None,
-                        heading=seg.heading,
-                        text=seg.text,
-                    )
-                )
-            segment_count = len(parsed_segments)
-        await db.commit()
-        await db.refresh(material)
     except Exception:
-        await db.rollback()
         storage.delete(meta.stored.storage_key)
         raise
 
-    return _to_material_item(material, uploader_name, segment_count=segment_count)
+    committed = False
+    try:
+        await get_owned_meeting(db, meeting_id, user_id, for_update=True)
+        material = Material(
+            meeting_id=meeting_id,
+            uploaded_by=user_id,
+            original_filename=meta.raw_name,
+            material_type=meta.material_type,
+            mime_type=meta.mime_type,
+            file_size=meta.stored.file_size,
+            storage_key=meta.stored.storage_key,
+        )
+        db.add(material)
+        await db.flush()
+
+        for idx, seg in enumerate(parsed_segments):
+            db.add(
+                MaterialSegment(
+                    meeting_id=meeting_id,
+                    material_id=material.id,
+                    seq=idx,
+                    source_type="markdown",
+                    speaker=None,
+                    start_ms=None,
+                    end_ms=None,
+                    heading=seg.heading,
+                    text=seg.text,
+                )
+            )
+        segment_count = len(parsed_segments)
+        dto = _to_material_item(material, uploader_name, segment_count=segment_count)
+        await db.commit()
+        committed = True
+    except IntegrityError as exc:
+        if not committed:
+            await db.rollback()
+            storage.delete(meta.stored.storage_key)
+        if _is_meeting_foreign_key_violation(exc):
+            raise AppError(
+                status_code=status.HTTP_404_NOT_FOUND,
+                code="NOT_FOUND",
+                message="会议不存在",
+            ) from exc
+        raise
+    except Exception:
+        if not committed:
+            await db.rollback()
+            storage.delete(meta.stored.storage_key)
+        raise
+
+    return dto
 
 
 async def upload_material_from_request(
@@ -550,10 +591,13 @@ async def delete_material(
     material_id: int,
     user_id: int,
 ) -> None:
-    """删除本人会议下的指定资料，事务提交后尽力清理底层文件"""
-    await get_owned_meeting(db, meeting_id, user_id)
+    """按 Meeting -> Material 行锁顺序删除本人会议下的指定资料，提交后尽力清理底层文件"""
+    await get_owned_meeting(db, meeting_id, user_id, for_update=True)
     material = await db.scalar(
-        select(Material).where(Material.id == material_id, Material.meeting_id == meeting_id),
+        select(Material)
+        .where(Material.id == material_id, Material.meeting_id == meeting_id)
+        .with_for_update()
+        .execution_options(populate_existing=True),
     )
     if material is None:
         raise HTTPException(

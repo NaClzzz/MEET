@@ -9,10 +9,11 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.errors import AppError, get_current_request_id, sanitize_upstream_error
 from app.models.knowledge_chunk import KnowledgeChunk
 from app.models.meeting import Meeting
 from app.models.meeting_minutes import MeetingMinutes
-from app.providers.embedding import EmbeddingError, EmbeddingProvider
+from app.providers.embedding import EmbeddingProvider
 from app.providers.llm import LLMProvider
 from app.rag.retriever import RetrievedChunk, retrieve_knowledge_chunks
 from app.schemas.chat import (
@@ -236,14 +237,21 @@ async def prepare_chat_context(
             user_id,
             settings.chat_embedding_timeout_seconds,
         )
-        raise HTTPException(
+        raise AppError(
             status_code=status.HTTP_504_GATEWAY_TIMEOUT,
-            detail="提问向量化超时，请稍后重试",
+            code="GATEWAY_TIMEOUT",
+            message="提问向量化超时，请稍后重试",
         ) from exc
-    except EmbeddingError as exc:
-        raise HTTPException(
+    except Exception as exc:
+        logger.exception("提问向量化失败 (user_id=%s)", user_id)
+        raise AppError(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"提问向量化失败：{exc}",
+            code="BAD_GATEWAY",
+            message=sanitize_upstream_error(
+                exc,
+                fallback="提问向量化失败，请稍后重试",
+                timeout_message="提问向量化超时，请稍后重试",
+            ),
         ) from exc
 
     if not vectors:
@@ -268,20 +276,22 @@ async def stream_rag_chat_events(
     sources: list[ChatSourceItem],
     llm_provider: LLMProvider,
     enable_thinking: bool | None = None,
+    request_id: str | None = None,
 ) -> AsyncIterator[str]:
-    """按 sources -> delta -> done / error 协议产出标准 SSE 事件流"""
-    yield format_sse_event(
-        "sources",
-        {"items": [item.model_dump(mode="json") for item in sources]},
-    )
-
-    if not chunks:
-        yield format_sse_event("delta", {"content": EMPTY_KNOWLEDGE_REPLY})
-        yield format_sse_event("done", {})
-        return
-
-    messages = build_rag_chat_messages(query=query, chunks=chunks, history=history)
+    """按 sources -> delta -> done / error 协议产出标准 SSE 事件流，error 与 done 严格互斥"""
+    rid = request_id or get_current_request_id()
     try:
+        yield format_sse_event(
+            "sources",
+            {"items": [item.model_dump(mode="json") for item in sources]},
+        )
+
+        if not chunks:
+            yield format_sse_event("delta", {"content": EMPTY_KNOWLEDGE_REPLY})
+            yield format_sse_event("done", {})
+            return
+
+        messages = build_rag_chat_messages(query=query, chunks=chunks, history=history)
         async for delta in llm_provider.stream_chat_completion(
             messages=messages,
             enable_thinking=enable_thinking,
@@ -292,6 +302,17 @@ async def stream_rag_chat_events(
     except asyncio.CancelledError:
         return
     except Exception as exc:
-        logger.exception("AI 对话流式生成失败")
-        message = str(exc).strip() or "大模型流式生成失败，请稍后重试"
-        yield format_sse_event("error", {"message": message})
+        logger.exception("AI 对话流式生成失败 (request_id=%s)", rid)
+        safe_message = sanitize_upstream_error(
+            exc,
+            fallback="大模型流式生成失败，请稍后重试",
+            timeout_message="大模型响应超时，请稍后重试",
+        )
+        yield format_sse_event(
+            "error",
+            {
+                "code": "LLM_STREAM_ERROR",
+                "message": safe_message,
+                "request_id": rid,
+            },
+        )

@@ -21,6 +21,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Textarea } from '@/components/ui/textarea'
 import { useCreateMeetingMutation } from '@/features/meetings/api'
 import { combineDateAndTime } from '@/features/meetings/utils'
+import { toApiError } from '@/lib/apiError'
 import { useAuthStore } from '@/stores/authStore'
 
 /** 新建会议表单校验规则 */
@@ -58,7 +59,7 @@ interface MeetingCreateDialogProps {
   onCreated: (meetingId: number) => void
 }
 
-/** 新建会议弹窗内部表单（每次打开自动重置） */
+/** 新建会议弹窗内部表单（每次打开自动重置，失败透出真实后端错误文案） */
 function MeetingCreateForm({
   onCancel,
   onCreated,
@@ -70,6 +71,7 @@ function MeetingCreateForm({
   const createMutation = useCreateMeetingMutation()
   const [startOpen, setStartOpen] = useState(false)
   const [endOpen, setEndOpen] = useState(false)
+  const [submitError, setSubmitError] = useState<string | null>(null)
 
   const {
     control,
@@ -92,15 +94,20 @@ function MeetingCreateForm({
 
   /** 提交新建会议表单 */
   const onSubmit = async (values: MeetingCreateFormValues) => {
-    const created = await createMutation.mutateAsync({
-      title: values.title.trim(),
-      start_time: combineDateAndTime(values.start_date, values.start_clock),
-      end_time: combineDateAndTime(values.end_date, values.end_clock),
-      host: values.host.trim(),
-      participants: values.participants.trim(),
-      agenda: values.agenda.trim(),
-    })
-    onCreated(created.id)
+    setSubmitError(null)
+    try {
+      const created = await createMutation.mutateAsync({
+        title: values.title.trim(),
+        start_time: combineDateAndTime(values.start_date, values.start_clock),
+        end_time: combineDateAndTime(values.end_date, values.end_clock),
+        host: values.host.trim(),
+        participants: values.participants.trim(),
+        agenda: values.agenda.trim(),
+      })
+      onCreated(created.id)
+    } catch (error) {
+      setSubmitError(toApiError(error, '创建失败，请检查输入后重试').message)
+    }
   }
 
   return (
@@ -232,9 +239,7 @@ function MeetingCreateForm({
         <Textarea id="create-agenda" rows={3} {...register('agenda')} />
       </div>
 
-      {createMutation.isError && (
-        <p className="text-xs text-destructive">创建失败，请检查输入后重试</p>
-      )}
+      {submitError && <p className="text-xs text-destructive">{submitError}</p>}
 
       <DialogFooter>
         <Button type="button" variant="outline" onClick={onCancel}>

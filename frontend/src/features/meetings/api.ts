@@ -1,5 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ApiError, isApiConflictError, isTerminalClientError } from '@/lib/apiError'
 import { http } from '@/lib/http'
+import { getCurrentSessionEpoch, isCurrentSessionEpoch } from '@/lib/session'
 import type {
   MaterialAccessTokenResponse,
   MaterialItem,
@@ -50,11 +52,16 @@ export function fetchMaterials(meetingId: number): Promise<MaterialItem[]> {
   return http.get(`meetings/${meetingId}/materials`).json<MaterialItem[]>()
 }
 
-/** 上传会议资料（音视频或 Markdown） */
+/** 上传会议资料（音视频或 Markdown，放宽上传超时避免大文件被中断） */
 export function uploadMaterial(meetingId: number, file: File): Promise<MaterialItem> {
   const formData = new FormData()
   formData.append('file', file)
-  return http.post(`meetings/${meetingId}/materials`, { body: formData }).json<MaterialItem>()
+  return http
+    .post(`meetings/${meetingId}/materials`, {
+      body: formData,
+      timeout: false,
+    })
+    .json<MaterialItem>()
 }
 
 /** 删除指定会议资料 */
@@ -139,7 +146,9 @@ export function useCreateMeetingMutation() {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: createMeeting,
-    onSuccess: (created) => {
+    onMutate: () => ({ epoch: getCurrentSessionEpoch() }),
+    onSuccess: (created, _variables, context) => {
+      if (context && !isCurrentSessionEpoch(context.epoch)) return
       queryClient.setQueryData(['meeting', created.id], created)
       void queryClient.invalidateQueries({ queryKey: ['meetings'] })
     },
@@ -151,11 +160,20 @@ export function useUpdateMeetingMutation(meetingId: number) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: (payload: MeetingUpdateInput) => updateMeeting(meetingId, payload),
-    onSuccess: (updated) => {
+    onMutate: () => ({ epoch: getCurrentSessionEpoch() }),
+    onSuccess: (updated, _variables, context) => {
+      if (context && !isCurrentSessionEpoch(context.epoch)) return
       queryClient.setQueryData(['meeting', updated.id], updated)
       void queryClient.invalidateQueries({ queryKey: ['meetings'] })
       void queryClient.invalidateQueries({ queryKey: ['action-items'] })
       void queryClient.invalidateQueries({ queryKey: ['chat-meetings'] })
+    },
+    onError: (error, _variables, context) => {
+      if (context && !isCurrentSessionEpoch(context.epoch)) return
+      if (error instanceof ApiError && (error.status === 404 || error.status === 409)) {
+        void queryClient.invalidateQueries({ queryKey: ['meeting', meetingId] })
+        void queryClient.invalidateQueries({ queryKey: ['meetings'] })
+      }
     },
   })
 }
@@ -163,16 +181,29 @@ export function useUpdateMeetingMutation(meetingId: number) {
 /** 删除会议 Mutation Hook */
 export function useDeleteMeetingMutation() {
   const queryClient = useQueryClient()
+  const cleanupMeetingCache = (meetingId: number) => {
+    queryClient.removeQueries({ queryKey: ['meeting', meetingId] })
+    queryClient.removeQueries({ queryKey: ['materials', meetingId] })
+    queryClient.removeQueries({ queryKey: ['transcriptions', meetingId] })
+    queryClient.removeQueries({ queryKey: ['minutes', meetingId] })
+    queryClient.removeQueries({ queryKey: ['material-segments', meetingId] })
+    void queryClient.invalidateQueries({ queryKey: ['meetings'] })
+    void queryClient.invalidateQueries({ queryKey: ['action-items'] })
+    void queryClient.invalidateQueries({ queryKey: ['chat-meetings'] })
+  }
+
   return useMutation({
     mutationFn: deleteMeeting,
-    onSuccess: (_data, meetingId) => {
-      queryClient.removeQueries({ queryKey: ['meeting', meetingId] })
-      queryClient.removeQueries({ queryKey: ['materials', meetingId] })
-      queryClient.removeQueries({ queryKey: ['transcriptions', meetingId] })
-      queryClient.removeQueries({ queryKey: ['minutes', meetingId] })
-      void queryClient.invalidateQueries({ queryKey: ['meetings'] })
-      void queryClient.invalidateQueries({ queryKey: ['action-items'] })
-      void queryClient.invalidateQueries({ queryKey: ['chat-meetings'] })
+    onMutate: () => ({ epoch: getCurrentSessionEpoch() }),
+    onSuccess: (_data, meetingId, context) => {
+      if (context && !isCurrentSessionEpoch(context.epoch)) return
+      cleanupMeetingCache(meetingId)
+    },
+    onError: (error, meetingId, context) => {
+      if (context && !isCurrentSessionEpoch(context.epoch)) return
+      if (error instanceof ApiError && error.status === 404) {
+        cleanupMeetingCache(meetingId)
+      }
     },
   })
 }
@@ -191,10 +222,19 @@ export function useUploadMaterialMutation(meetingId: number) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: (file: File) => uploadMaterial(meetingId, file),
-    onSuccess: () => {
+    onMutate: () => ({ epoch: getCurrentSessionEpoch() }),
+    onSuccess: (_created, _file, context) => {
+      if (context && !isCurrentSessionEpoch(context.epoch)) return
       void queryClient.invalidateQueries({ queryKey: ['materials', meetingId] })
       void queryClient.invalidateQueries({ queryKey: ['meeting', meetingId] })
       void queryClient.invalidateQueries({ queryKey: ['meetings'] })
+    },
+    onError: (error, _file, context) => {
+      if (context && !isCurrentSessionEpoch(context.epoch)) return
+      if (error instanceof ApiError && error.status === 404) {
+        void queryClient.invalidateQueries({ queryKey: ['meetings'] })
+        void queryClient.invalidateQueries({ queryKey: ['meeting', meetingId] })
+      }
     },
   })
 }
@@ -202,24 +242,43 @@ export function useUploadMaterialMutation(meetingId: number) {
 /** 删除会议资料 Mutation Hook */
 export function useDeleteMaterialMutation(meetingId: number) {
   const queryClient = useQueryClient()
+  const syncMaterialRemoval = (materialId: number) => {
+    queryClient.removeQueries({ queryKey: ['material-segments', meetingId, materialId] })
+    queryClient.removeQueries({ queryKey: ['material-preview', materialId] })
+    queryClient.removeQueries({ queryKey: ['material-player-url', materialId] })
+    queryClient.removeQueries({ queryKey: ['minutes-source-media-url', materialId] })
+    void queryClient.invalidateQueries({ queryKey: ['materials', meetingId] })
+    void queryClient.invalidateQueries({ queryKey: ['transcriptions', meetingId] })
+    void queryClient.invalidateQueries({ queryKey: ['meeting', meetingId] })
+    void queryClient.invalidateQueries({ queryKey: ['meetings'] })
+  }
+
   return useMutation({
     mutationFn: (materialId: number) => deleteMaterial(meetingId, materialId),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['materials', meetingId] })
-      void queryClient.invalidateQueries({ queryKey: ['transcriptions', meetingId] })
-      void queryClient.invalidateQueries({ queryKey: ['meeting', meetingId] })
-      void queryClient.invalidateQueries({ queryKey: ['meetings'] })
+    onMutate: () => ({ epoch: getCurrentSessionEpoch() }),
+    onSuccess: (_data, materialId, context) => {
+      if (context && !isCurrentSessionEpoch(context.epoch)) return
+      syncMaterialRemoval(materialId)
+    },
+    onError: (error, materialId, context) => {
+      if (context && !isCurrentSessionEpoch(context.epoch)) return
+      if (error instanceof ApiError && (error.status === 404 || error.status === 409)) {
+        syncMaterialRemoval(materialId)
+      }
     },
   })
 }
 
-/** 转写任务列表 Query Hook（存在排队或转写中任务时每 2 秒自动轮询） */
+/** 转写任务列表 Query Hook（存在排队或转写中任务时每 2 秒轮询，遇终止性 4xx 停止轮询） */
 export function useTranscriptionsQuery(meetingId: number | null) {
   return useQuery({
     queryKey: ['transcriptions', meetingId],
     queryFn: () => fetchTranscriptions(meetingId!),
     enabled: meetingId !== null,
     refetchInterval: (query) => {
+      if (query.state.status === 'error' && isTerminalClientError(query.state.error)) {
+        return false
+      }
       const list = query.state.data
       if (!list) return false
       return list.some((t) => t.status === 'queued' || t.status === 'running') ? 2000 : false
@@ -227,26 +286,44 @@ export function useTranscriptionsQuery(meetingId: number | null) {
   })
 }
 
-/** 发起转写 Mutation Hook */
+/** 发起转写 Mutation Hook（含 409 冲突自动同步转写与资料列表） */
 export function useStartTranscriptionMutation(meetingId: number) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: (materialId: number) => startTranscription(meetingId, materialId),
-    onSuccess: () => {
+    onMutate: () => ({ epoch: getCurrentSessionEpoch() }),
+    onSuccess: (_task, _materialId, context) => {
+      if (context && !isCurrentSessionEpoch(context.epoch)) return
       void queryClient.invalidateQueries({ queryKey: ['transcriptions', meetingId] })
       void queryClient.invalidateQueries({ queryKey: ['materials', meetingId] })
+    },
+    onError: (error, _materialId, context) => {
+      if (context && !isCurrentSessionEpoch(context.epoch)) return
+      if (isApiConflictError(error) || (error instanceof ApiError && error.status === 404)) {
+        void queryClient.invalidateQueries({ queryKey: ['transcriptions', meetingId] })
+        void queryClient.invalidateQueries({ queryKey: ['materials', meetingId] })
+      }
     },
   })
 }
 
-/** 重试转写 Mutation Hook */
+/** 重试转写 Mutation Hook（含 409 冲突自动同步转写与资料列表） */
 export function useRetryTranscriptionMutation(meetingId: number) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: (taskId: number) => retryTranscription(meetingId, taskId),
-    onSuccess: () => {
+    onMutate: () => ({ epoch: getCurrentSessionEpoch() }),
+    onSuccess: (_task, _taskId, context) => {
+      if (context && !isCurrentSessionEpoch(context.epoch)) return
       void queryClient.invalidateQueries({ queryKey: ['transcriptions', meetingId] })
       void queryClient.invalidateQueries({ queryKey: ['materials', meetingId] })
+    },
+    onError: (error, _taskId, context) => {
+      if (context && !isCurrentSessionEpoch(context.epoch)) return
+      if (isApiConflictError(error) || (error instanceof ApiError && error.status === 404)) {
+        void queryClient.invalidateQueries({ queryKey: ['transcriptions', meetingId] })
+        void queryClient.invalidateQueries({ queryKey: ['materials', meetingId] })
+      }
     },
   })
 }
@@ -260,16 +337,28 @@ export function useMaterialSegmentsQuery(meetingId: number | null, materialId: n
   })
 }
 
-/** 批量保存逐字稿人工校对 Mutation Hook */
+/** 批量保存逐字稿人工校对 Mutation Hook（含 409 冲突同步片段、转写与资料列表） */
 export function useUpdateMaterialSegmentsMutation(meetingId: number, materialId: number) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: (segments: SegmentPatchInput[]) =>
       updateMaterialSegments(meetingId, materialId, segments),
-    onSuccess: (updated) => {
+    onMutate: () => ({ epoch: getCurrentSessionEpoch() }),
+    onSuccess: (updated, _segments, context) => {
+      if (context && !isCurrentSessionEpoch(context.epoch)) return
       queryClient.setQueryData(['material-segments', meetingId, materialId], updated)
       void queryClient.invalidateQueries({ queryKey: ['transcriptions', meetingId] })
       void queryClient.invalidateQueries({ queryKey: ['materials', meetingId] })
+    },
+    onError: (error, _segments, context) => {
+      if (context && !isCurrentSessionEpoch(context.epoch)) return
+      if (isApiConflictError(error) || (error instanceof ApiError && error.status === 404)) {
+        void queryClient.invalidateQueries({
+          queryKey: ['material-segments', meetingId, materialId],
+        })
+        void queryClient.invalidateQueries({ queryKey: ['transcriptions', meetingId] })
+        void queryClient.invalidateQueries({ queryKey: ['materials', meetingId] })
+      }
     },
   })
 }

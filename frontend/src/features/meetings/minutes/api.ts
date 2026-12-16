@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { HTTPError, TimeoutError } from 'ky'
+import { ApiError, isApiConflictError, isTerminalClientError } from '@/lib/apiError'
 import { http } from '@/lib/http'
+import { getCurrentSessionEpoch, isCurrentSessionEpoch } from '@/lib/session'
 import type {
   MaterialItem,
   MeetingMinutesDetail,
@@ -19,24 +20,6 @@ export function getReadyMaterials(materials: MaterialItem[]): MaterialItem[] {
 
 /** 归档接口前端请求超时毫秒数（须严格大于后端 ARCHIVE_EMBEDDING_TIMEOUT_SECONDS=90s） */
 const ARCHIVE_REQUEST_TIMEOUT_MS = 120_000
-
-/** 从 ky HTTP 或超时错误中提取可读错误提示 */
-export async function extractApiErrorMessage(error: unknown, fallback: string): Promise<string> {
-  if (error instanceof TimeoutError) {
-    return '请求超时，正在同步最新状态，请稍后确认'
-  }
-  if (error instanceof HTTPError) {
-    try {
-      const data = (await error.response.clone().json()) as { detail?: unknown }
-      if (typeof data.detail === 'string' && data.detail.trim()) {
-        return data.detail.trim()
-      }
-    } catch {
-      return fallback
-    }
-  }
-  return fallback
-}
 
 /** 查询指定会议的纪要详情（尚未生成时返回 null） */
 export function fetchMeetingMinutes(meetingId: number): Promise<MeetingMinutesDetail | null> {
@@ -81,13 +64,16 @@ export function deleteMeetingMinutes(meetingId: number): Promise<void> {
   return http.delete(`meetings/${meetingId}/minutes`).then(() => undefined)
 }
 
-/** 会议纪要 Query Hook（generating 状态下每 2 秒自动轮询） */
+/** 会议纪要 Query Hook（generating 状态下每 2 秒自动轮询，遇终止性 4xx 停止轮询） */
 export function useMinutesQuery(meetingId: number | null) {
   return useQuery({
     queryKey: ['minutes', meetingId],
     queryFn: () => fetchMeetingMinutes(meetingId!),
     enabled: meetingId !== null,
     refetchInterval: (query) => {
+      if (query.state.status === 'error' && isTerminalClientError(query.state.error)) {
+        return false
+      }
       const current = query.state.data
       return current?.status === 'generating' ? 2000 : false
     },
@@ -97,38 +83,72 @@ export function useMinutesQuery(meetingId: number | null) {
 /** 生成/重新生成会议纪要 Mutation Hook */
 export function useGenerateMinutesMutation(meetingId: number) {
   const queryClient = useQueryClient()
+  const syncCrossResources = () => {
+    void queryClient.invalidateQueries({ queryKey: ['minutes', meetingId] })
+    void queryClient.invalidateQueries({ queryKey: ['action-items'] })
+    void queryClient.invalidateQueries({ queryKey: ['chat-meetings'] })
+  }
+
   return useMutation({
     mutationFn: (payload: MinutesGenerateInput) => generateMeetingMinutes(meetingId, payload),
-    onSuccess: (created) => {
+    onMutate: async () => {
+      await queryClient.cancelQueries({ queryKey: ['minutes', meetingId] })
+      return { epoch: getCurrentSessionEpoch() }
+    },
+    onSuccess: (created, _payload, context) => {
+      if (context && !isCurrentSessionEpoch(context.epoch)) return
       queryClient.setQueryData(['minutes', meetingId], created)
       void queryClient.invalidateQueries({ queryKey: ['action-items'] })
       void queryClient.invalidateQueries({ queryKey: ['chat-meetings'] })
     },
+    onError: (error, _payload, context) => {
+      if (context && !isCurrentSessionEpoch(context.epoch)) return
+      if (isApiConflictError(error) || (error instanceof ApiError && error.status === 404)) {
+        syncCrossResources()
+      }
+    },
   })
 }
 
-/** 保存纪要草稿 Mutation Hook */
+/** 保存纪要草稿 Mutation Hook（409 冲突时刷新权威纪要，前端编辑器保留未保存草稿） */
 export function useUpdateMinutesMutation(meetingId: number) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: (payload: MinutesUpdateInput) => updateMeetingMinutes(meetingId, payload),
-    onSuccess: (updated) => {
+    onMutate: async () => {
+      await queryClient.cancelQueries({ queryKey: ['minutes', meetingId] })
+      return { epoch: getCurrentSessionEpoch() }
+    },
+    onSuccess: (updated, _payload, context) => {
+      if (context && !isCurrentSessionEpoch(context.epoch)) return
       queryClient.setQueryData(['minutes', meetingId], updated)
+    },
+    onError: (error, _payload, context) => {
+      if (context && !isCurrentSessionEpoch(context.epoch)) return
+      if (isApiConflictError(error) || (error instanceof ApiError && error.status === 404)) {
+        void queryClient.invalidateQueries({ queryKey: ['minutes', meetingId] })
+      }
     },
   })
 }
 
-/** 一键归档纪要 Mutation Hook（异常时同步刷新服务端状态，避免网络抖动后误重试 409） */
+/** 一键归档纪要 Mutation Hook（异常与 409 时同步刷新跨资源状态） */
 export function useArchiveMinutesMutation(meetingId: number) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: () => archiveMeetingMinutes(meetingId),
-    onSuccess: (archived) => {
+    onMutate: async () => {
+      await queryClient.cancelQueries({ queryKey: ['minutes', meetingId] })
+      return { epoch: getCurrentSessionEpoch() }
+    },
+    onSuccess: (archived, _variables, context) => {
+      if (context && !isCurrentSessionEpoch(context.epoch)) return
       queryClient.setQueryData(['minutes', meetingId], archived)
       void queryClient.invalidateQueries({ queryKey: ['action-items'] })
       void queryClient.invalidateQueries({ queryKey: ['chat-meetings'] })
     },
-    onError: () => {
+    onError: (_error, _variables, context) => {
+      if (context && !isCurrentSessionEpoch(context.epoch)) return
       void queryClient.invalidateQueries({ queryKey: ['minutes', meetingId] })
       void queryClient.invalidateQueries({ queryKey: ['action-items'] })
       void queryClient.invalidateQueries({ queryKey: ['chat-meetings'] })
@@ -141,10 +161,23 @@ export function useUnarchiveMinutesMutation(meetingId: number) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: () => unarchiveMeetingMinutes(meetingId),
-    onSuccess: (draft) => {
+    onMutate: async () => {
+      await queryClient.cancelQueries({ queryKey: ['minutes', meetingId] })
+      return { epoch: getCurrentSessionEpoch() }
+    },
+    onSuccess: (draft, _variables, context) => {
+      if (context && !isCurrentSessionEpoch(context.epoch)) return
       queryClient.setQueryData(['minutes', meetingId], draft)
       void queryClient.invalidateQueries({ queryKey: ['action-items'] })
       void queryClient.invalidateQueries({ queryKey: ['chat-meetings'] })
+    },
+    onError: (error, _variables, context) => {
+      if (context && !isCurrentSessionEpoch(context.epoch)) return
+      if (isApiConflictError(error) || (error instanceof ApiError && error.status === 404)) {
+        void queryClient.invalidateQueries({ queryKey: ['minutes', meetingId] })
+        void queryClient.invalidateQueries({ queryKey: ['action-items'] })
+        void queryClient.invalidateQueries({ queryKey: ['chat-meetings'] })
+      }
     },
   })
 }
@@ -154,10 +187,23 @@ export function useDeleteMinutesMutation(meetingId: number) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: () => deleteMeetingMinutes(meetingId),
-    onSuccess: () => {
+    onMutate: async () => {
+      await queryClient.cancelQueries({ queryKey: ['minutes', meetingId] })
+      return { epoch: getCurrentSessionEpoch() }
+    },
+    onSuccess: (_data, _variables, context) => {
+      if (context && !isCurrentSessionEpoch(context.epoch)) return
       queryClient.setQueryData(['minutes', meetingId], null)
       void queryClient.invalidateQueries({ queryKey: ['action-items'] })
       void queryClient.invalidateQueries({ queryKey: ['chat-meetings'] })
+    },
+    onError: (error, _variables, context) => {
+      if (context && !isCurrentSessionEpoch(context.epoch)) return
+      if (isApiConflictError(error) || (error instanceof ApiError && error.status === 404)) {
+        void queryClient.invalidateQueries({ queryKey: ['minutes', meetingId] })
+        void queryClient.invalidateQueries({ queryKey: ['action-items'] })
+        void queryClient.invalidateQueries({ queryKey: ['chat-meetings'] })
+      }
     },
   })
 }

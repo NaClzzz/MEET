@@ -1,3 +1,6 @@
+import { toast } from 'sonner'
+import { ApiError, parseApiErrorFromResponse, toApiError } from '@/lib/apiError'
+import { getCurrentSessionEpoch, invalidateSession } from '@/lib/session'
 import { useAuthStore } from '@/stores/authStore'
 
 /** 单帧解析后的 SSE 事件对象 */
@@ -6,27 +9,16 @@ export interface SseEvent {
   data: string
 }
 
-/** SSE 请求建立阶段的非 2xx HTTP 错误 */
-export class SseHttpError extends Error {
-  status: number
-
-  constructor(status: number, message: string) {
-    super(message)
-    this.name = 'SseHttpError'
-    this.status = status
-  }
-}
-
 /** SSE 流式请求配置项 */
 export interface PostSseStreamOptions {
   signal?: AbortSignal
   onEvent: (event: SseEvent) => void
 }
 
-/** 解析单个 SSE 事件帧文本并派发事件回调 */
-function dispatchSseFrame(rawFrame: string, onEvent: (event: SseEvent) => void): void {
+/** 解析单个 SSE 事件帧文本并派发事件回调，返回解析到的事件名 */
+function dispatchSseFrame(rawFrame: string, onEvent: (event: SseEvent) => void): string | null {
   const trimmed = rawFrame.trim()
-  if (!trimmed) return
+  if (!trimmed) return null
 
   let eventName = 'message'
   const dataLines: string[] = []
@@ -43,15 +35,18 @@ function dispatchSseFrame(rawFrame: string, onEvent: (event: SseEvent) => void):
 
   if (dataLines.length > 0) {
     onEvent({ event: eventName, data: dataLines.join('\n') })
+    return eventName
   }
+  return null
 }
 
-/** 基于原生 Fetch 与 ReadableStream 发起带 JWT 鉴权的 POST SSE 流式请求 */
+/** 基于原生 Fetch 与 ReadableStream 发起带 JWT 鉴权的 POST SSE 流式请求并统一输出 ApiError */
 export async function postSseStream(
   path: string,
   body: unknown,
   options: PostSseStreamOptions,
 ): Promise<void> {
+  const requestEpoch = getCurrentSessionEpoch()
   const url = `/api/v1/${path.replace(/^\/+/, '')}`
   const headers = new Headers({
     'Content-Type': 'application/json',
@@ -63,38 +58,50 @@ export async function postSseStream(
     headers.set('Authorization', `Bearer ${token}`)
   }
 
-  const response = await fetch(url, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(body),
-    signal: options.signal,
-  })
+  let response: Response
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal: options.signal,
+    })
+  } catch (error) {
+    throw toApiError(error, '网络连接异常，无法建立流式连接')
+  }
 
   if (response.status === 401) {
-    useAuthStore.getState().clearAuth()
-    throw new SseHttpError(401, '登录状态已失效，请重新登录')
+    const didInvalidate = invalidateSession(requestEpoch)
+    if (didInvalidate) {
+      toast.error('登录状态已失效，请重新登录')
+    }
+    throw await parseApiErrorFromResponse(response, '登录状态已失效，请重新登录')
   }
 
   if (!response.ok) {
-    let message = `请求失败（${response.status}）`
-    try {
-      const data = (await response.json()) as { detail?: unknown }
-      if (typeof data.detail === 'string' && data.detail.trim()) {
-        message = data.detail.trim()
-      }
-    } catch {
-      // 保持默认状态码错误提示
-    }
-    throw new SseHttpError(response.status, message)
+    throw await parseApiErrorFromResponse(response)
   }
 
   if (!response.body) {
-    throw new Error('响应不包含可读流')
+    throw new ApiError({
+      status: null,
+      code: 'STREAM_UNAVAILABLE',
+      message: '响应不包含可读流',
+      kind: 'stream',
+    })
   }
 
   const reader = response.body.getReader()
   const decoder = new TextDecoder('utf-8')
   let buffer = ''
+  let receivedTerminal = false
+
+  const emitFrame = (frame: string) => {
+    const eventName = dispatchSseFrame(frame, options.onEvent)
+    if (eventName === 'done' || eventName === 'error') {
+      receivedTerminal = true
+    }
+  }
 
   try {
     while (true) {
@@ -108,7 +115,7 @@ export async function postSseStream(
       while (separatorIndex !== -1) {
         const frame = buffer.slice(0, separatorIndex)
         buffer = buffer.slice(separatorIndex + 2)
-        dispatchSseFrame(frame, options.onEvent)
+        emitFrame(frame)
         separatorIndex = buffer.indexOf('\n\n')
       }
     }
@@ -116,8 +123,19 @@ export async function postSseStream(
     buffer += decoder.decode()
     buffer = buffer.replace(/\r\n/g, '\n')
     if (buffer.trim()) {
-      dispatchSseFrame(buffer, options.onEvent)
+      emitFrame(buffer)
     }
+
+    if (!receivedTerminal) {
+      throw new ApiError({
+        status: null,
+        code: 'STREAM_EOF',
+        message: '回答流意外中断，请重试',
+        kind: 'stream',
+      })
+    }
+  } catch (error) {
+    throw toApiError(error, '流式回答连接中断，请重试')
   } finally {
     reader.releaseLock()
   }

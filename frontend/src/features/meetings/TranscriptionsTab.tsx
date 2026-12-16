@@ -1,5 +1,8 @@
+import { useQueryClient } from '@tanstack/react-query'
 import { FileText, Play, RotateCcw } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { toast } from 'sonner'
+import { QueryErrorState } from '@/components/QueryErrorState'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { TranscriptEditorView } from '@/features/meetings/TranscriptEditorView'
@@ -9,6 +12,8 @@ import {
   useStartTranscriptionMutation,
   useTranscriptionsQuery,
 } from '@/features/meetings/api'
+import { toApiError } from '@/lib/apiError'
+import { getCurrentSessionEpoch, isCurrentSessionEpoch } from '@/lib/session'
 import type { MaterialTranscriptionStatus, TranscriptionTaskItem } from '@/types/meeting'
 
 /** 转写任务 Tab 属性 */
@@ -28,15 +33,49 @@ const STATUS_META: Record<
   failed: { label: '失败', variant: 'destructive' },
 }
 
-/** 会议转写任务列表与逐字稿校对入口 Tab */
+/** 会议转写任务列表与逐字稿校对入口 Tab（轮询收敛后自动同步资料列表） */
 export function TranscriptionsTab({ meetingId }: TranscriptionsTabProps) {
+  const queryClient = useQueryClient()
   const materialsQuery = useMaterialsQuery(meetingId)
   const tasksQuery = useTranscriptionsQuery(meetingId)
   const startMutation = useStartTranscriptionMutation(meetingId)
   const retryMutation = useRetryTranscriptionMutation(meetingId)
 
   const [editingMaterialId, setEditingMaterialId] = useState<number | null>(null)
-  const [actionError, setActionError] = useState<string | null>(null)
+  const prevStatusByTaskIdRef = useRef<Map<number, MaterialTranscriptionStatus>>(new Map())
+
+  // 按单任务 ID 追踪终态变化，任一任务完成/失败或与资料列表状态不一致时立即刷新资料缓存
+  useEffect(() => {
+    const list = tasksQuery.data
+    if (!list) return
+
+    const prevMap = prevStatusByTaskIdRef.current
+    const materialStatusMap = new Map<number, MaterialTranscriptionStatus>(
+      (materialsQuery.data ?? []).map((m) => [m.id, m.transcription_status]),
+    )
+
+    let shouldInvalidateMaterials = false
+    for (const task of list) {
+      const prevStatus = prevMap.get(task.id)
+      const transitionedToTerminal =
+        (prevStatus === 'queued' || prevStatus === 'running') &&
+        (task.status === 'completed' || task.status === 'failed')
+      const outOfSyncWithMaterial =
+        (task.status === 'completed' || task.status === 'failed') &&
+        materialStatusMap.has(task.material_id) &&
+        materialStatusMap.get(task.material_id) !== task.status
+
+      if (transitionedToTerminal || outOfSyncWithMaterial) {
+        shouldInvalidateMaterials = true
+      }
+    }
+
+    prevStatusByTaskIdRef.current = new Map(list.map((t) => [t.id, t.status]))
+
+    if (shouldInvalidateMaterials) {
+      void queryClient.invalidateQueries({ queryKey: ['materials', meetingId] })
+    }
+  }, [tasksQuery.data, materialsQuery.data, queryClient, meetingId])
 
   const mediaMaterials = (materialsQuery.data ?? []).filter(
     (m) => m.material_type === 'audio' || m.material_type === 'video',
@@ -65,27 +104,44 @@ export function TranscriptionsTab({ meetingId }: TranscriptionsTabProps) {
 
   /** 发起单份音视频转写 */
   const handleStart = async (materialId: number) => {
-    setActionError(null)
+    const epoch = getCurrentSessionEpoch()
     try {
       await startMutation.mutateAsync(materialId)
-    } catch {
-      setActionError('发起转写失败，请确认任务状态后重试')
+    } catch (error) {
+      if (!isCurrentSessionEpoch(epoch)) return
+      toast.error(toApiError(error, '发起转写失败，请确认任务状态后重试').message)
     }
   }
 
   /** 重试失败任务 */
   const handleRetry = async (taskId: number) => {
-    setActionError(null)
+    const epoch = getCurrentSessionEpoch()
     try {
       await retryMutation.mutateAsync(taskId)
-    } catch {
-      setActionError('重试转写失败，请稍后重试')
+    } catch (error) {
+      if (!isCurrentSessionEpoch(epoch)) return
+      toast.error(toApiError(error, '重试转写失败，请稍后重试').message)
     }
   }
 
   if (materialsQuery.isLoading || tasksQuery.isLoading) {
     return (
       <div className="py-12 text-center text-sm text-muted-foreground">正在加载转写任务...</div>
+    )
+  }
+
+  if (materialsQuery.isError || tasksQuery.isError) {
+    const err = tasksQuery.error ?? materialsQuery.error
+    return (
+      <QueryErrorState
+        bordered
+        error={err}
+        fallbackMessage="加载转写任务失败"
+        onRetry={() => {
+          void materialsQuery.refetch()
+          void tasksQuery.refetch()
+        }}
+      />
     )
   }
 
@@ -99,8 +155,6 @@ export function TranscriptionsTab({ meetingId }: TranscriptionsTabProps) {
 
   return (
     <div className="flex flex-col gap-3">
-      {actionError && <div className="text-xs text-destructive">{actionError}</div>}
-
       <div className="overflow-x-auto rounded-lg border">
         <table className="w-full text-left text-sm">
           <thead className="border-b bg-muted/40 text-xs text-muted-foreground">
@@ -130,7 +184,10 @@ export function TranscriptionsTab({ meetingId }: TranscriptionsTabProps) {
                         {meta.label}
                       </Badge>
                       {status === 'failed' && task?.error_message && (
-                        <span className="max-w-[260px] truncate text-xs text-destructive">
+                        <span
+                          className="max-w-[260px] truncate text-xs text-destructive"
+                          title={task.error_message}
+                        >
                           {task.error_message}
                         </span>
                       )}

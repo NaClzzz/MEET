@@ -1,9 +1,12 @@
 import { useQuery } from '@tanstack/react-query'
+import { useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { QueryErrorState } from '@/components/QueryErrorState'
 import { Badge } from '@/components/ui/badge'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { requestMaterialAccessToken } from '@/features/meetings/api'
+import { parseApiErrorFromResponse } from '@/lib/apiError'
 import type { MaterialItem } from '@/types/meeting'
 
 /** 资料在线查看弹窗属性 */
@@ -12,8 +15,10 @@ interface MaterialPreviewDialogProps {
   onOpenChange: (open: boolean) => void
 }
 
-/** 资料在线预览弹窗（支持音视频 Range 播放与 Markdown 渲染） */
+/** 资料在线预览弹窗（支持音视频 Range 播放、票据过期局部重载与 Markdown 渲染，不退出业务登录） */
 export function MaterialPreviewDialog({ material, onOpenChange }: MaterialPreviewDialogProps) {
+  const [mediaErrorUrl, setMediaErrorUrl] = useState<string | null>(null)
+
   const previewQuery = useQuery({
     queryKey: ['material-preview', material?.id],
     enabled: material !== null,
@@ -25,13 +30,22 @@ export function MaterialPreviewDialog({ material, onOpenChange }: MaterialPrevie
       if (target.material_type === 'markdown') {
         const textRes = await fetch(tokenRes.content_url)
         if (!textRes.ok) {
-          throw new Error('读取文档内容失败')
+          throw await parseApiErrorFromResponse(textRes, '读取文档内容失败，请重试')
         }
         return { contentUrl: tokenRes.content_url, markdownText: await textRes.text() }
       }
       return { contentUrl: tokenRes.content_url, markdownText: '' }
     },
   })
+
+  const currentUrl = previewQuery.data?.contentUrl ?? null
+  const isMediaLoadError = mediaErrorUrl !== null && mediaErrorUrl === currentUrl
+
+  /** 重新签发短效访问票据并重载预览 */
+  const handleReloadPreview = () => {
+    setMediaErrorUrl(null)
+    void previewQuery.refetch()
+  }
 
   return (
     <Dialog open={material !== null} onOpenChange={onOpenChange}>
@@ -55,22 +69,38 @@ export function MaterialPreviewDialog({ material, onOpenChange }: MaterialPrevie
           <div className="py-10 text-center text-sm text-muted-foreground">正在加载...</div>
         )}
         {previewQuery.isError && (
-          <div className="py-6 text-center text-sm text-destructive">
-            无法加载资料预览，请稍后重试
-          </div>
+          <QueryErrorState
+            compact
+            error={previewQuery.error}
+            fallbackMessage="无法加载资料预览，请稍后重试"
+            onRetry={handleReloadPreview}
+          />
+        )}
+        {!previewQuery.isError && isMediaLoadError && (
+          <QueryErrorState
+            compact
+            fallbackMessage="媒体加载失败，访问票据可能已过期"
+            onRetry={handleReloadPreview}
+          />
         )}
 
-        {previewQuery.data && material?.material_type === 'audio' && (
+        {!isMediaLoadError && currentUrl && material?.material_type === 'audio' && (
           <div className="py-4">
-            <audio controls className="w-full" src={previewQuery.data.contentUrl} />
+            <audio
+              controls
+              onError={() => setMediaErrorUrl(currentUrl)}
+              className="w-full"
+              src={currentUrl}
+            />
           </div>
         )}
 
-        {previewQuery.data && material?.material_type === 'video' && (
+        {!isMediaLoadError && currentUrl && material?.material_type === 'video' && (
           <video
             controls
+            onError={() => setMediaErrorUrl(currentUrl)}
             className="max-h-[70vh] w-full rounded-md bg-black"
-            src={previewQuery.data.contentUrl}
+            src={currentUrl}
           />
         )}
 

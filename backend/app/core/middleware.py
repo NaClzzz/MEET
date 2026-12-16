@@ -1,17 +1,25 @@
 import re
 
-from fastapi.responses import JSONResponse
-from starlette.datastructures import Headers
+from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core.config import settings
+from app.core.errors import (
+    build_error_response,
+    generate_request_id,
+    get_current_request_id,
+    request_id_ctx,
+)
 
 # 会议资料上传路由正则（允许大文件体积上限 + multipart 封装开销）
 _MATERIAL_UPLOAD_PATH_RE = re.compile(r"^/api/v1/meetings/\d+/materials/?$")
 
+# 允许透传的入站 X-Request-Id 安全字符集与长度限制
+_SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
-class _RequestBodyTooLargeError(Exception):
-    """流式接收请求体超过入口上限时抛出的内部中断信号"""
+
+class _RequestBodyTooLargeError(BaseException):
+    """流式接收请求体超过入口上限时抛出的中断信号（继承 BaseException 以穿过 FastAPI JSON 解析拦截）"""
 
 
 def _resolve_request_body_limit(method: str, path: str) -> int:
@@ -33,6 +41,47 @@ def _parse_content_length(scope: Scope) -> int | None:
         return None
 
 
+def _resolve_inbound_request_id(scope: Scope) -> str:
+    """解析或生成当前请求追踪 ID（校验合法字符与长度，不合法时重新生成）"""
+    raw = Headers(scope=scope).get("x-request-id")
+    if raw:
+        candidate = raw.strip()
+        if _SAFE_REQUEST_ID_RE.match(candidate):
+            return candidate
+    return generate_request_id()
+
+
+class RequestIdMiddleware:
+    """最外层纯 ASGI 请求追踪中间件：写入 scope.state、ContextVar 与响应 X-Request-Id 头"""
+
+    def __init__(self, app: ASGIApp) -> None:
+        """初始化包装下游 ASGI 应用的请求追踪中间件"""
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """为每个 HTTP 请求绑定唯一 X-Request-Id 并覆盖 413/500/预检响应头"""
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        rid = _resolve_inbound_request_id(scope)
+        state = scope.setdefault("state", {})
+        state["request_id"] = rid
+        token = request_id_ctx.set(rid)
+
+        async def send_with_request_id(message: Message) -> None:
+            """在响应头发送前统一注入 X-Request-Id"""
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers["X-Request-Id"] = rid
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_with_request_id)
+        finally:
+            request_id_ctx.reset(token)
+
+
 class RequestBodySizeLimitMiddleware:
     """入口级请求体大小限制中间件：先校验 Content-Length，再对流式接收字节做硬上限拦截"""
 
@@ -41,7 +90,7 @@ class RequestBodySizeLimitMiddleware:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        """拦截超限 HTTP 请求并返回 JSON 413 响应"""
+        """拦截超限 HTTP 请求并返回统一纯净 JSON 413 错误信封"""
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
@@ -50,11 +99,18 @@ class RequestBodySizeLimitMiddleware:
         path = scope.get("path", "")
         max_bytes = _resolve_request_body_limit(method, path)
         content_length = _parse_content_length(scope)
+        rid = (
+            scope.get("state", {}).get("request_id")
+            if isinstance(scope.get("state"), dict)
+            else None
+        ) or get_current_request_id()
 
         if content_length is not None and content_length > max_bytes:
-            response = JSONResponse(
+            response = build_error_response(
                 status_code=413,
-                content={"detail": "请求体超出允许的体积上限"},
+                code="PAYLOAD_TOO_LARGE",
+                message="请求体超出允许的体积上限",
+                request_id=rid,
             )
             await response(scope, receive, send)
             return
@@ -85,8 +141,10 @@ class RequestBodySizeLimitMiddleware:
         except _RequestBodyTooLargeError:
             if response_started:
                 raise
-            response = JSONResponse(
+            response = build_error_response(
                 status_code=413,
-                content={"detail": "请求体超出允许的体积上限"},
+                code="PAYLOAD_TOO_LARGE",
+                message="请求体超出允许的体积上限",
+                request_id=rid,
             )
             await response(scope, receive, send)

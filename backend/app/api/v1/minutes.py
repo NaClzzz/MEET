@@ -53,7 +53,7 @@ async def generate_minutes_endpoint(
 ) -> MeetingMinutesResponse:
     """发起初次或覆盖重新生成会议纪要（202 异步后台执行）"""
     material_ids = payload.material_ids if payload is not None else None
-    minutes, resolved_ids = await start_minutes_generation(
+    minutes, resolved_ids, generation_id = await start_minutes_generation(
         db=db,
         meeting_id=meeting_id,
         user_id=current_user.id,
@@ -63,6 +63,7 @@ async def generate_minutes_endpoint(
         run_minutes_generation,
         meeting_id,
         minutes.id,
+        generation_id,
         resolved_ids,
         llm_provider,
     )

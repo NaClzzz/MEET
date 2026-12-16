@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from uuid import uuid4
 
 from fastapi import HTTPException, status
@@ -13,6 +14,7 @@ from app.schemas.action_item import (
     ActionItemOverviewEntry,
     ActionItemStatusUpdate,
 )
+from app.services.meeting_service import get_owned_meeting
 
 
 async def list_action_item_groups(
@@ -51,15 +53,14 @@ async def create_action_item(
     user_id: int,
     payload: ActionItemCreate,
 ) -> ActionItemOverviewEntry:
-    """在当前用户所属的已归档会议下新增待办事项，并同步写入纪要待办列表"""
-    meeting = await db.scalar(
-        select(Meeting).where(Meeting.id == payload.meeting_id, Meeting.created_by == user_id)
-    )
-    if meeting is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="会议不存在")
+    """按 Meeting -> MeetingMinutes 行锁互斥在已归档会议下新增待办并同步更新 JSONB"""
+    meeting = await get_owned_meeting(db, payload.meeting_id, user_id, for_update=True)
 
     minutes = await db.scalar(
-        select(MeetingMinutes).where(MeetingMinutes.meeting_id == meeting.id)
+        select(MeetingMinutes)
+        .where(MeetingMinutes.meeting_id == meeting.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if minutes is None or minutes.status != "archived":
         raise HTTPException(
@@ -90,10 +91,12 @@ async def create_action_item(
         }
     )
     minutes.action_items_draft = existing_draft
+    minutes.updated_at = datetime.now(timezone.utc)
 
+    await db.flush()
+    dto = ActionItemOverviewEntry.model_validate(action_item)
     await db.commit()
-    await db.refresh(action_item)
-    return ActionItemOverviewEntry.model_validate(action_item)
+    return dto
 
 
 async def update_action_item_status(
@@ -102,20 +105,24 @@ async def update_action_item_status(
     user_id: int,
     payload: ActionItemStatusUpdate,
 ) -> ActionItemOverviewEntry:
-    """更新当前用户所属单条待办事项的完成状态"""
+    """按 ActionItem 单行锁（of=ActionItem，不反向加父锁）更新当前用户单条待办状态"""
     stmt = (
         select(ActionItem)
         .join(Meeting, ActionItem.meeting_id == Meeting.id)
         .where(ActionItem.id == action_item_id, Meeting.created_by == user_id)
+        .with_for_update(of=ActionItem)
+        .execution_options(populate_existing=True)
     )
     action_item = await db.scalar(stmt)
     if action_item is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="待办事项不存在")
 
     action_item.status = payload.status
+    action_item.updated_at = datetime.now(timezone.utc)
+    await db.flush()
+    dto = ActionItemOverviewEntry.model_validate(action_item)
     await db.commit()
-    await db.refresh(action_item)
-    return ActionItemOverviewEntry.model_validate(action_item)
+    return dto
 
 
 async def delete_action_item(
@@ -123,26 +130,39 @@ async def delete_action_item(
     action_item_id: int,
     user_id: int,
 ) -> None:
-    """删除当前用户所属的单条待办事项，并同步从对应纪要待办列表中移除"""
-    stmt = (
-        select(ActionItem)
+    """按 Meeting -> MeetingMinutes -> ActionItem 行锁顺序删除待办并同步移除 JSONB 条目"""
+    meeting_id = await db.scalar(
+        select(ActionItem.meeting_id)
         .join(Meeting, ActionItem.meeting_id == Meeting.id)
         .where(ActionItem.id == action_item_id, Meeting.created_by == user_id)
     )
-    action_item = await db.scalar(stmt)
+    if meeting_id is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="待办事项不存在")
+
+    await get_owned_meeting(db, int(meeting_id), user_id, for_update=True)
+
+    minutes = await db.scalar(
+        select(MeetingMinutes)
+        .where(MeetingMinutes.meeting_id == int(meeting_id))
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    action_item = await db.scalar(
+        select(ActionItem)
+        .where(ActionItem.id == action_item_id, ActionItem.meeting_id == int(meeting_id))
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if action_item is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="待办事项不存在")
 
-    if action_item.client_item_id:
-        minutes = await db.scalar(
-            select(MeetingMinutes).where(MeetingMinutes.id == action_item.minutes_id)
-        )
-        if minutes is not None and minutes.action_items_draft:
-            minutes.action_items_draft = [
-                item
-                for item in minutes.action_items_draft
-                if not (isinstance(item, dict) and item.get("id") == action_item.client_item_id)
-            ]
+    if action_item.client_item_id and minutes is not None and minutes.action_items_draft:
+        minutes.action_items_draft = [
+            item
+            for item in minutes.action_items_draft
+            if not (isinstance(item, dict) and item.get("id") == action_item.client_item_id)
+        ]
+        minutes.updated_at = datetime.now(timezone.utc)
 
     await db.delete(action_item)
     await db.commit()

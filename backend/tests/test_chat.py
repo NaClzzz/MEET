@@ -306,8 +306,13 @@ async def test_rag_chat_scopes_sse_stream_isolation_and_error_handling(tmp_path:
             assert err_res.status_code == 200
             err_events = _parse_sse_events(err_res.text)
             assert err_events[0][0] == "sources"
-            assert any(name == "error" and "模拟上游模型超时" in payload["message"] for name, payload in err_events)
             assert err_events[-1][0] == "error"
+            err_payload = err_events[-1][1]
+            assert err_payload["code"] == "LLM_STREAM_ERROR"
+            assert "超时" in err_payload["message"]
+            assert "模拟上游模型超时" not in err_payload["message"]
+            assert err_payload["request_id"] == err_res.headers["X-Request-Id"]
+            assert not any(name == "done" for name, _ in err_events)
             spy_llm.fail_mid_stream = False
 
             # 9. 解除归档后立即移出已归档会议范围列表
@@ -400,7 +405,11 @@ async def test_chat_releases_db_connection_during_embedding_and_handles_timeout(
                 json={"query": "触发超时", "meeting_ids": [meeting_id]},
             )
             assert timeout_res.status_code == 504
-            assert "超时" in timeout_res.json()["detail"]
+            timeout_body = timeout_res.json()
+            assert "detail" not in timeout_body
+            assert timeout_body["code"] == "GATEWAY_TIMEOUT"
+            assert "超时" in timeout_body["message"]
+            assert timeout_body["request_id"] == timeout_res.headers["X-Request-Id"]
     finally:
         if meeting_id is not None and lin_headers:
             async with AsyncClient(

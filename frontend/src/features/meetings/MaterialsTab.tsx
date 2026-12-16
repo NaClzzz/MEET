@@ -1,5 +1,7 @@
 import { Download, Eye, Play, Trash2, Upload } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { toast } from 'sonner'
+import { QueryErrorState } from '@/components/QueryErrorState'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -18,6 +20,8 @@ import {
   useUploadMaterialMutation,
 } from '@/features/meetings/api'
 import { formatDateTime, formatFileSize } from '@/features/meetings/utils'
+import { toApiError } from '@/lib/apiError'
+import { getCurrentSessionEpoch, isCurrentSessionEpoch } from '@/lib/session'
 import type { MaterialItem, MaterialTranscriptionStatus, MaterialType } from '@/types/meeting'
 
 /** 允许上传的资料扩展名 */
@@ -48,14 +52,21 @@ interface MaterialsTabProps {
 /** 会议资料上传、列表、预览、下载、转写跳转与删除 Tab */
 export function MaterialsTab({ meetingId, onOpenTranscriptions }: MaterialsTabProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const mountedRef = useRef(true)
   const materialsQuery = useMaterialsQuery(meetingId)
   const uploadMutation = useUploadMaterialMutation(meetingId)
   const deleteMutation = useDeleteMaterialMutation(meetingId)
   const startTranscriptionMutation = useStartTranscriptionMutation(meetingId)
 
-  const [uploadError, setUploadError] = useState<string | null>(null)
   const [previewTarget, setPreviewTarget] = useState<MaterialItem | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<MaterialItem | null>(null)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   /** 触发文件选择并上传资料 */
   const handleFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -63,40 +74,59 @@ export function MaterialsTab({ meetingId, onOpenTranscriptions }: MaterialsTabPr
     event.target.value = ''
     if (!file) return
 
-    setUploadError(null)
+    const epoch = getCurrentSessionEpoch()
     try {
       await uploadMutation.mutateAsync(file)
-    } catch {
-      setUploadError('上传失败，请确认文件格式（音视频/Markdown）与大小符合限制')
+    } catch (error) {
+      if (!isCurrentSessionEpoch(epoch)) return
+      toast.error(toApiError(error, '上传资料失败，请确认文件格式与大小后重试').message)
     }
   }
 
   /** 通过短效访问票据触发附件下载 */
   const handleDownload = async (material: MaterialItem) => {
-    const res = await requestMaterialAccessToken(material.id)
-    const link = document.createElement('a')
-    link.href = `${res.content_url}&download=true`
-    link.download = material.original_filename
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
+    const epoch = getCurrentSessionEpoch()
+    try {
+      const res = await requestMaterialAccessToken(material.id)
+      if (!isCurrentSessionEpoch(epoch)) return
+      const link = document.createElement('a')
+      link.href = `${res.content_url}&download=true`
+      link.download = material.original_filename
+      document.body.appendChild(link)
+      link.click()
+      document.body.removeChild(link)
+    } catch (error) {
+      if (!isCurrentSessionEpoch(epoch)) return
+      toast.error(toApiError(error, '获取资料下载链接失败，请稍后重试').message)
+    }
   }
 
   /** 确认删除资料 */
   const handleConfirmDelete = async () => {
-    if (!deleteTarget) return
-    await deleteMutation.mutateAsync(deleteTarget.id)
-    setDeleteTarget(null)
+    if (!deleteTarget || deleteMutation.isPending) return
+    const epoch = getCurrentSessionEpoch()
+    try {
+      await deleteMutation.mutateAsync(deleteTarget.id)
+      if (mountedRef.current) {
+        setDeleteTarget(null)
+      }
+    } catch (error) {
+      if (!isCurrentSessionEpoch(epoch)) return
+      toast.error(toApiError(error, '删除资料失败，请稍后重试').message)
+    }
   }
 
-  /** 为音视频资料发起转写并跳转到转写任务 Tab */
+  /** 为音视频资料发起转写并在当前会议与会话未切换时跳转到转写任务 Tab */
   const handleStartTranscription = async (materialId: number) => {
-    setUploadError(null)
+    const epoch = getCurrentSessionEpoch()
     try {
       await startTranscriptionMutation.mutateAsync(materialId)
-      onOpenTranscriptions()
-    } catch {
-      setUploadError('发起转写失败，请稍后重试')
+      if (mountedRef.current && isCurrentSessionEpoch(epoch)) {
+        onOpenTranscriptions()
+      }
+    } catch (error) {
+      if (!isCurrentSessionEpoch(epoch)) return
+      toast.error(toApiError(error, '发起转写失败，请稍后重试').message)
     }
   }
 
@@ -111,7 +141,7 @@ export function MaterialsTab({ meetingId, onOpenTranscriptions }: MaterialsTabPr
             type="file"
             accept={ACCEPTED_MATERIAL_EXTENSIONS}
             className="hidden"
-            onChange={handleFileChange}
+            onChange={(event) => void handleFileChange(event)}
           />
           <Button
             type="button"
@@ -122,12 +152,18 @@ export function MaterialsTab({ meetingId, onOpenTranscriptions }: MaterialsTabPr
             <Upload className="h-3.5 w-3.5" />
             {uploadMutation.isPending ? '上传中...' : '上传资料'}
           </Button>
-          {uploadError && <span className="text-xs text-destructive">{uploadError}</span>}
         </div>
       </div>
 
       {materialsQuery.isLoading ? (
         <div className="py-12 text-center text-sm text-muted-foreground">正在加载资料...</div>
+      ) : materialsQuery.isError ? (
+        <QueryErrorState
+          bordered
+          error={materialsQuery.error}
+          fallbackMessage="加载资料列表失败"
+          onRetry={() => void materialsQuery.refetch()}
+        />
       ) : materials.length === 0 ? (
         <div className="rounded-lg border border-dashed py-12 text-center text-sm text-muted-foreground">
           暂无资料
@@ -255,7 +291,7 @@ export function MaterialsTab({ meetingId, onOpenTranscriptions }: MaterialsTabPr
       <Dialog
         open={deleteTarget !== null}
         onOpenChange={(open) => {
-          if (!open) setDeleteTarget(null)
+          if (!open && !deleteMutation.isPending) setDeleteTarget(null)
         }}
       >
         <DialogContent className="sm:max-w-sm">
@@ -266,14 +302,19 @@ export function MaterialsTab({ meetingId, onOpenTranscriptions }: MaterialsTabPr
             确认删除「{deleteTarget?.original_filename}」？删除后不可恢复。
           </p>
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setDeleteTarget(null)}>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={deleteMutation.isPending}
+              onClick={() => setDeleteTarget(null)}
+            >
               取消
             </Button>
             <Button
               type="button"
               variant="destructive"
               disabled={deleteMutation.isPending}
-              onClick={handleConfirmDelete}
+              onClick={() => void handleConfirmDelete()}
             >
               {deleteMutation.isPending ? '删除中...' : '确认删除'}
             </Button>

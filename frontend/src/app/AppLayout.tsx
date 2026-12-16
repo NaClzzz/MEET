@@ -1,7 +1,10 @@
+import { RefreshCw } from 'lucide-react'
 import { useEffect } from 'react'
 import { NavLink, Outlet } from 'react-router'
+import { Button } from '@/components/ui/button'
 import { AccountSwitcher } from '@/features/auth/AccountSwitcher'
 import { useCurrentUserQuery } from '@/features/auth/api'
+import { ApiError, toApiError } from '@/lib/apiError'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/authStore'
 
@@ -13,7 +16,7 @@ const NAV_ITEMS = [
   { to: '/observability', label: '运行观测' },
 ] as const
 
-/** 四视图共享主布局（52px 顶栏 + 主内容区） */
+/** 四视图共享主布局（52px 顶栏 + 主内容区 + auth/me 网络/服务端异常恢复条） */
 export function AppLayout() {
   const token = useAuthStore((s) => s.token)
   const setUser = useAuthStore((s) => s.setUser)
@@ -24,6 +27,11 @@ export function AppLayout() {
       setUser(meQuery.data)
     }
   }, [meQuery.data, setUser])
+
+  const showProfileRecoveryBanner =
+    Boolean(token) &&
+    meQuery.isError &&
+    !(meQuery.error instanceof ApiError && meQuery.error.status === 401)
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-background">
@@ -49,6 +57,17 @@ export function AppLayout() {
         </nav>
         <AccountSwitcher />
       </header>
+      {showProfileRecoveryBanner && (
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b bg-destructive/10 px-4 py-1.5 text-xs text-destructive">
+          <span className="truncate">
+            用户信息同步失败：{toApiError(meQuery.error, '无法连接服务端').message}
+          </span>
+          <Button type="button" variant="outline" size="xs" onClick={() => void meQuery.refetch()}>
+            <RefreshCw className="h-3 w-3" />
+            重试
+          </Button>
+        </div>
+      )}
       <main className="flex min-h-0 flex-1">
         <Outlet />
       </main>

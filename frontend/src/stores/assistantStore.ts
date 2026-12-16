@@ -1,13 +1,18 @@
 import { create } from 'zustand'
 import type { ChatMessage } from '@/types/chat'
 
-/** AI 助手内存态单会话状态存储接口（支持站内跳转保留，刷新后清空） */
+/** AI 助手内存态单会话状态存储接口（支持站内跳转保留，刷新后清空，并集中管理在途流中止） */
 interface AssistantState {
   ownerUserId: number | null
   messages: ChatMessage[]
   selectedMeetingIds: number[]
   inputValue: string
-  /** 同步当前登录用户，用户变更时自动清空会话与范围选择 */
+  activeAbortController: AbortController | null
+  /** 注册或清理当前活跃 SSE 流的中止控制器 */
+  setActiveAbortController: (controller: AbortController | null) => void
+  /** 中止当前活跃 SSE 流 */
+  abortActiveStream: () => void
+  /** 同步当前登录用户，用户变更时自动中止流并清空会话与范围选择 */
   syncUser: (userId: number | null) => void
   /** 更新消息列表 */
   setMessages: (updater: ChatMessage[] | ((prev: ChatMessage[]) => ChatMessage[])) => void
@@ -19,24 +24,35 @@ interface AssistantState {
   finalizeStreamingMessages: () => void
   /** 清空当前对话消息（保留已选会议范围） */
   clearMessages: () => void
-  /** 重置全部内存会话状态（用于登录/切换演示账号） */
+  /** 重置全部内存会话状态并中止在途 SSE（用于登录/切换演示账号/401 失效退出） */
   resetAll: () => void
 }
 
-/** 全局 AI 助手内存态 Store（不落盘，确保站内跳转不丢失对话） */
-export const useAssistantStore = create<AssistantState>()((set) => ({
+/** 全局 AI 助手内存态 Store（不落盘，确保站内跳转不丢失对话且退出/切换彻底隔离） */
+export const useAssistantStore = create<AssistantState>()((set, get) => ({
   ownerUserId: null,
   messages: [],
   selectedMeetingIds: [],
   inputValue: '',
+  activeAbortController: null,
+  setActiveAbortController: (controller) => set({ activeAbortController: controller }),
+  abortActiveStream: () => {
+    const controller = get().activeAbortController
+    if (controller) {
+      controller.abort()
+      set({ activeAbortController: null })
+    }
+  },
   syncUser: (userId) =>
     set((state) => {
       if (state.ownerUserId === userId) return state
+      state.activeAbortController?.abort()
       return {
         ownerUserId: userId,
         messages: [],
         selectedMeetingIds: [],
         inputValue: '',
+        activeAbortController: null,
       }
     }),
   setMessages: (updater) =>
@@ -58,12 +74,18 @@ export const useAssistantStore = create<AssistantState>()((set) => ({
         ),
       }
     }),
-  clearMessages: () => set({ messages: [] }),
-  resetAll: () =>
+  clearMessages: () => {
+    get().activeAbortController?.abort()
+    set({ messages: [], activeAbortController: null })
+  },
+  resetAll: () => {
+    get().activeAbortController?.abort()
     set({
       ownerUserId: null,
       messages: [],
       selectedMeetingIds: [],
       inputValue: '',
-    }),
+      activeAbortController: null,
+    })
+  },
 }))

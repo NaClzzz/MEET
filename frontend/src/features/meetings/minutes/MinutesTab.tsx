@@ -1,5 +1,7 @@
 import { AlertCircle, Loader2, RefreshCw, Sparkles } from 'lucide-react'
 import { useMemo, useState } from 'react'
+import { toast } from 'sonner'
+import { QueryErrorState } from '@/components/QueryErrorState'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Separator } from '@/components/ui/separator'
@@ -12,7 +14,6 @@ import { MinutesReadView } from '@/features/meetings/minutes/MinutesReadView'
 import { MinutesSourcePanel } from '@/features/meetings/minutes/MinutesSourcePanel'
 import { MinutesToolbar } from '@/features/meetings/minutes/MinutesToolbar'
 import {
-  extractApiErrorMessage,
   getReadyMaterials,
   useArchiveMinutesMutation,
   useDeleteMinutesMutation,
@@ -21,6 +22,8 @@ import {
   useUnarchiveMinutesMutation,
   useUpdateMinutesMutation,
 } from '@/features/meetings/minutes/api'
+import { toApiError } from '@/lib/apiError'
+import { getCurrentSessionEpoch, isCurrentSessionEpoch } from '@/lib/session'
 import type {
   MeetingMinutesDetail,
   MinutesCitation,
@@ -110,7 +113,7 @@ function MinutesGeneratingSkeleton({ stage }: { stage: MinutesGenerationStage | 
   )
 }
 
-/** 会议工作台 Tab 4：左文档右溯源双栏布局、实时阶段轮询、条目编辑与归档 */
+/** 会议工作台 Tab 4：左文档右溯源双栏布局、实时阶段轮询、条目编辑草稿保护与归档 */
 export function MinutesTab({ meetingId, onOpenMaterials, onOpenTranscriptions }: MinutesTabProps) {
   const materialsQuery = useMaterialsQuery(meetingId)
   const minutesQuery = useMinutesQuery(meetingId)
@@ -122,7 +125,6 @@ export function MinutesTab({ meetingId, onOpenMaterials, onOpenTranscriptions }:
 
   const [isEditing, setIsEditing] = useState(false)
   const [regenerateOpen, setRegenerateOpen] = useState(false)
-  const [actionError, setActionError] = useState<string | null>(null)
   const [customSelection, setCustomSelection] = useState<number[] | null>(null)
   const [citationSelection, setCitationSelection] = useState<CitationSelection | null>(null)
 
@@ -151,74 +153,89 @@ export function MinutesTab({ meetingId, onOpenMaterials, onOpenTranscriptions }:
 
   /** 触发初次生成或覆盖重新生成 */
   const handleGenerate = async (materialIds: number[]) => {
-    setActionError(null)
+    const epoch = getCurrentSessionEpoch()
     try {
-      setIsEditing(false)
-      setCitationSelection(null)
       await generateMutation.mutateAsync({ material_ids: materialIds })
+      if (isCurrentSessionEpoch(epoch)) {
+        setIsEditing(false)
+        setCitationSelection(null)
+      }
     } catch (error) {
-      setActionError(await extractApiErrorMessage(error, '发起纪要生成失败，请稍后重试'))
+      if (!isCurrentSessionEpoch(epoch)) return
+      toast.error(toApiError(error, '发起纪要生成失败，请稍后重试').message)
     }
   }
 
-  /** 保存草稿编辑内容并切回阅读态（同步清理已被移除的当前引用） */
+  /** 保存草稿编辑内容并切回阅读态（409 冲突时保留本地草稿供用户处理） */
   const handleSaveDraft = async (payload: MinutesUpdateInput) => {
-    setActionError(null)
+    const epoch = getCurrentSessionEpoch()
     try {
       const updated = await updateMutation.mutateAsync(payload)
-      setCitationSelection((prev) =>
-        prev && hasCitationSegment(updated, prev.citation.segment_id) ? prev : null,
-      )
-      setIsEditing(false)
+      if (isCurrentSessionEpoch(epoch)) {
+        setCitationSelection((prev) =>
+          prev && hasCitationSegment(updated, prev.citation.segment_id) ? prev : null,
+        )
+        setIsEditing(false)
+      }
     } catch (error) {
-      setActionError(await extractApiErrorMessage(error, '保存草稿失败，请检查输入后重试'))
+      if (!isCurrentSessionEpoch(epoch)) return
+      toast.error(toApiError(error, '保存草稿失败，请检查输入后重试').message)
     }
   }
 
-  /** 先保存草稿再同步一键归档（同步清理已被移除的当前引用） */
+  /** 先保存草稿再同步一键归档（任一步骤失败均保留编辑态草稿） */
   const handleSaveAndArchive = async (payload: MinutesUpdateInput) => {
-    setActionError(null)
+    const epoch = getCurrentSessionEpoch()
     try {
       const updated = await updateMutation.mutateAsync(payload)
+      if (!isCurrentSessionEpoch(epoch)) return
       setCitationSelection((prev) =>
         prev && hasCitationSegment(updated, prev.citation.segment_id) ? prev : null,
       )
       await archiveMutation.mutateAsync()
-      setIsEditing(false)
+      if (isCurrentSessionEpoch(epoch)) {
+        setIsEditing(false)
+      }
     } catch (error) {
-      setActionError(await extractApiErrorMessage(error, '保存并归档失败，请稍后重试'))
+      if (!isCurrentSessionEpoch(epoch)) return
+      toast.error(toApiError(error, '保存并归档失败，请稍后重试').message)
     }
   }
 
   /** 阅读态直接一键归档 */
   const handleArchive = async () => {
-    setActionError(null)
+    const epoch = getCurrentSessionEpoch()
     try {
       await archiveMutation.mutateAsync()
     } catch (error) {
-      setActionError(await extractApiErrorMessage(error, '归档失败，请稍后重试'))
+      if (!isCurrentSessionEpoch(epoch)) return
+      toast.error(toApiError(error, '归档失败，请稍后重试').message)
     }
   }
 
   /** 解除归档退回草稿态 */
   const handleUnarchive = async () => {
-    setActionError(null)
+    const epoch = getCurrentSessionEpoch()
     try {
       await unarchiveMutation.mutateAsync()
     } catch (error) {
-      setActionError(await extractApiErrorMessage(error, '解除归档失败，请稍后重试'))
+      if (!isCurrentSessionEpoch(epoch)) return
+      toast.error(toApiError(error, '解除归档失败，请稍后重试').message)
     }
   }
 
   /** 删除会议纪要 */
   const handleDelete = async () => {
-    setActionError(null)
+    const epoch = getCurrentSessionEpoch()
     try {
-      setIsEditing(false)
-      setCitationSelection(null)
       await deleteMutation.mutateAsync()
+      if (isCurrentSessionEpoch(epoch)) {
+        setIsEditing(false)
+        setCitationSelection(null)
+      }
     } catch (error) {
-      setActionError(await extractApiErrorMessage(error, '删除纪要失败，请稍后重试'))
+      if (!isCurrentSessionEpoch(epoch)) return
+      toast.error(toApiError(error, '删除纪要失败，请稍后重试').message)
     }
   }
 
@@ -230,20 +247,16 @@ export function MinutesTab({ meetingId, onOpenMaterials, onOpenTranscriptions }:
     )
   }
 
-  if (minutesQuery.isError) {
+  if (minutesQuery.isError && minutesQuery.data === undefined) {
     return (
       <div className="flex-1 overflow-y-auto p-6">
-        <div className="mx-auto flex max-w-2xl flex-col items-center gap-4 rounded-lg border border-dashed px-6 py-12 text-center">
-          <p className="text-sm text-destructive">加载会议纪要失败</p>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => void minutesQuery.refetch()}
-          >
-            <RefreshCw className="h-3.5 w-3.5" />
-            重试
-          </Button>
+        <div className="mx-auto max-w-2xl">
+          <QueryErrorState
+            bordered
+            error={minutesQuery.error}
+            fallbackMessage="加载会议纪要失败"
+            onRetry={() => void minutesQuery.refetch()}
+          />
         </div>
       </div>
     )
@@ -254,17 +267,13 @@ export function MinutesTab({ meetingId, onOpenMaterials, onOpenTranscriptions }:
     if (materialsQuery.isError) {
       return (
         <div className="flex-1 overflow-y-auto p-6">
-          <div className="mx-auto flex max-w-2xl flex-col items-center gap-4 rounded-lg border border-dashed px-6 py-12 text-center">
-            <p className="text-sm text-destructive">加载会议资料失败</p>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => void materialsQuery.refetch()}
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              重试
-            </Button>
+          <div className="mx-auto max-w-2xl">
+            <QueryErrorState
+              bordered
+              error={materialsQuery.error}
+              fallbackMessage="加载会议资料失败"
+              onRetry={() => void materialsQuery.refetch()}
+            />
           </div>
         </div>
       )
@@ -301,7 +310,6 @@ export function MinutesTab({ meetingId, onOpenMaterials, onOpenTranscriptions }:
                 selectedIds={selectedIds}
                 onChange={setCustomSelection}
               />
-              {actionError && <p className="text-xs text-destructive">{actionError}</p>}
               <div className="flex justify-end">
                 <Button
                   type="button"
@@ -319,8 +327,10 @@ export function MinutesTab({ meetingId, onOpenMaterials, onOpenTranscriptions }:
     )
   }
 
-  const editingActive = isEditing && minutes.status === 'draft'
-  const showDualPane = minutes.status === 'draft' || minutes.status === 'archived'
+  // 编辑态保持挂载以防 409 刷新或远端状态变更直接销毁本地未保存草稿
+  const editingActive = isEditing
+  const remoteEditBlocked = isEditing && minutes.status !== 'draft'
+  const showDualPane = editingActive || minutes.status === 'draft' || minutes.status === 'archived'
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -331,16 +341,10 @@ export function MinutesTab({ meetingId, onOpenMaterials, onOpenTranscriptions }:
         isArchiving={archiveMutation.isPending}
         isUnarchiving={unarchiveMutation.isPending}
         isDeleting={deleteMutation.isPending}
-        onEnterEdit={() => {
-          setActionError(null)
-          setIsEditing(true)
-        }}
+        onEnterEdit={() => setIsEditing(true)}
         onArchive={handleArchive}
         onUnarchive={handleUnarchive}
-        onOpenRegenerate={() => {
-          setActionError(null)
-          setRegenerateOpen(true)
-        }}
+        onOpenRegenerate={() => setRegenerateOpen(true)}
         onDelete={handleDelete}
       />
 
@@ -349,18 +353,30 @@ export function MinutesTab({ meetingId, onOpenMaterials, onOpenTranscriptions }:
           {/* 左栏：纪要正文在左区块内水平居中并独立滚动 */}
           <div className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
             <div className="mx-auto flex max-w-3xl flex-col gap-5">
-              {actionError && <div className="text-xs text-destructive">{actionError}</div>}
-
+              {minutesQuery.isError && (
+                <div className="flex items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3.5 py-2 text-xs text-destructive">
+                  <span className="truncate">
+                    同步最新纪要状态失败：{toApiError(minutesQuery.error, '请稍后重试').message}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={() => void minutesQuery.refetch()}
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    重试
+                  </Button>
+                </div>
+              )}
               {editingActive ? (
                 <MinutesEditorView
-                  key={`${minutes.id}-${minutes.updated_at}`}
+                  key={minutes.id}
                   minutes={minutes}
                   isSaving={updateMutation.isPending}
                   isArchiving={archiveMutation.isPending}
-                  onCancel={() => {
-                    setActionError(null)
-                    setIsEditing(false)
-                  }}
+                  remoteEditBlocked={remoteEditBlocked}
+                  onCancel={() => setIsEditing(false)}
                   onSaveDraft={handleSaveDraft}
                   onSaveAndArchive={handleSaveAndArchive}
                 />
@@ -381,6 +397,7 @@ export function MinutesTab({ meetingId, onOpenMaterials, onOpenTranscriptions }:
               meetingId={meetingId}
               materials={materials}
               materialsLoadError={materialsQuery.isError}
+              materialsError={materialsQuery.error}
               onRetryMaterials={() => void materialsQuery.refetch()}
               sourceMaterialIds={minutes.source_material_ids}
               activeCitation={activeCitation}
@@ -393,8 +410,6 @@ export function MinutesTab({ meetingId, onOpenMaterials, onOpenTranscriptions }:
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto p-6">
           <div className="mx-auto flex max-w-4xl flex-col gap-6">
-            {actionError && <div className="text-xs text-destructive">{actionError}</div>}
-
             {minutes.status === 'generating' && (
               <MinutesGeneratingSkeleton stage={minutes.generation_stage} />
             )}

@@ -1,9 +1,10 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.database import get_db
+from app.core.errors import get_current_request_id
 from app.core.security import get_current_user
 from app.models.user import User
 from app.providers.embedding import EmbeddingProvider, get_embedding_provider
@@ -31,12 +32,14 @@ async def get_chat_meetings(
 @router.post("/stream")
 async def stream_chat(
     payload: ChatStreamRequest,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
     embedding_provider: EmbeddingProvider = Depends(get_embedding_provider),
     llm_provider: LLMProvider = Depends(get_llm_provider),
 ) -> StreamingResponse:
     """基于 pgvector 语义检索并以 FastAPI SSE 流式输出 AI 回答与轻量参考来源"""
+    request_id = get_current_request_id(request)
     chunks, sources = await prepare_chat_context(
         db=db,
         user_id=current_user.id,
@@ -54,6 +57,7 @@ async def stream_chat(
             sources=sources,
             llm_provider=llm_provider,
             enable_thinking=settings.chat_llm_enable_thinking,
+            request_id=request_id,
         ),
         media_type="text/event-stream",
         headers={

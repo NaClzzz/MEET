@@ -31,12 +31,13 @@ async def start_material_transcription(
     asr_provider: ASRProvider = Depends(get_asr_provider),
 ) -> TranscriptionTaskItem:
     """为音视频资料发起异步转写任务（完成后禁止重转写）"""
-    task = await transcription_service.create_transcription_task(
+    task, run_id = await transcription_service.create_transcription_task(
         db, meeting_id, material_id, current_user
     )
     background_tasks.add_task(
         transcription_service.run_transcription_task,
         task.id,
+        run_id,
         storage,
         asr_provider,
     )
@@ -58,12 +59,13 @@ async def retry_material_transcription(
     asr_provider: ASRProvider = Depends(get_asr_provider),
 ) -> TranscriptionTaskItem:
     """重试失败状态的音视频转写任务"""
-    task = await transcription_service.retry_transcription_task(
+    task, run_id = await transcription_service.retry_transcription_task(
         db, meeting_id, task_id, current_user
     )
     background_tasks.add_task(
         transcription_service.run_transcription_task,
         task.id,
+        run_id,
         storage,
         asr_provider,
     )

@@ -267,7 +267,11 @@ async def test_material_upload_prechecks_auth_ownership_and_entry_limits(
             content=_oversized_entry_stream(),
         )
         assert entry_res.status_code == 413
-        assert "体积上限" in entry_res.json()["detail"]
+        entry_body = entry_res.json()
+        assert "detail" not in entry_body
+        assert entry_body["code"] == "PAYLOAD_TOO_LARGE"
+        assert "体积上限" in entry_body["message"]
+        assert entry_body["request_id"] == entry_res.headers["X-Request-Id"]
         assert oversized_entry_read is False
 
         # 4. chunked（无 Content-Length）超限在入口中间件流式拦截返回 413 且无残留文件

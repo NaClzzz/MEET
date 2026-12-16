@@ -226,7 +226,7 @@ async def test_transcription_empty_exception_preserves_type_name(tmp_path: Path)
                     )
                 ).json()
                 assert tasks[0]["status"] == "failed"
-                assert tasks[0]["error_message"] == "NotImplementedError"
+                assert tasks[0]["error_message"] == "音视频转写失败，请稍后重试"
             finally:
                 await client.delete(f"/api/v1/meetings/{meeting_id}", headers=lin_headers)
     finally:
@@ -280,7 +280,8 @@ async def test_transcription_retry_and_recovery_and_cascade(tmp_path: Path) -> N
                     )
                 ).json()
                 assert tasks_after_fail[0]["status"] == "failed"
-                assert "瞬时超时" in (tasks_after_fail[0]["error_message"] or "")
+                assert "超时" in (tasks_after_fail[0]["error_message"] or "")
+                assert "瞬时超时" not in (tasks_after_fail[0]["error_message"] or "")
 
                 # 2. 重试成功 -> retry_count == 1
                 retry_res = await client.post(
@@ -390,7 +391,7 @@ async def test_transcription_empty_exception_preserves_type_name(tmp_path: Path)
                     )
                 ).json()
                 assert tasks[0]["status"] == "failed"
-                assert tasks[0]["error_message"] == "NotImplementedError"
+                assert tasks[0]["error_message"] == "音视频转写失败，请稍后重试"
             finally:
                 await client.delete(f"/api/v1/meetings/{meeting_id}", headers=lin_headers)
     finally:

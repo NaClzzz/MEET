@@ -103,13 +103,18 @@ async def get_material_content(
         material_id,
         token,
     )
+    media_type = material.mime_type
+    original_filename = material.original_filename
+    # 读取资料元数据与路径后立即结束读事务归还连接，避免文件传输期间占用数据库连接池
+    await db.rollback()
+
     headers: dict[str, str] = {}
     if download:
-        encoded_name = quote(material.original_filename)
+        encoded_name = quote(original_filename)
         headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{encoded_name}"
 
     return FileResponse(
         path=local_path,
-        media_type=material.mime_type,
+        media_type=media_type,
         headers=headers,
     )

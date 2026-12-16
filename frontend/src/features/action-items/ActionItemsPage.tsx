@@ -1,6 +1,8 @@
 import { ArrowUpRight, Check, Plus, Trash2, X } from 'lucide-react'
-import { useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router'
+import { toast } from 'sonner'
+import { QueryErrorState } from '@/components/QueryErrorState'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
@@ -12,6 +14,8 @@ import {
   useUpdateActionItemStatusMutation,
 } from '@/features/action-items/api'
 import { formatMeetingRange } from '@/features/meetings/utils'
+import { toApiError } from '@/lib/apiError'
+import { getCurrentSessionEpoch, isCurrentSessionEpoch } from '@/lib/session'
 import { cn } from '@/lib/utils'
 import type { ActionItemStatus } from '@/types/actionItem'
 
@@ -29,7 +33,7 @@ const EMPTY_DRAFT: DraftActionItem = {
   dueDate: '',
 }
 
-/** 待办总览一级视图（按会议分组展示全部已归档待办，支持勾选、新增、删除与跳转原会议纪要） */
+/** 待办总览一级视图（按会议分组展示全部已归档待办，行级并发互斥、精准回滚与 Toast 反馈） */
 export function ActionItemsPage() {
   const groupsQuery = useActionItemGroupsQuery()
   const createMutation = useCreateActionItemMutation()
@@ -38,12 +42,43 @@ export function ActionItemsPage() {
 
   const [addingMeetingId, setAddingMeetingId] = useState<number | null>(null)
   const [draft, setDraft] = useState<DraftActionItem>(EMPTY_DRAFT)
+  const [pendingItemIds, setPendingItemIds] = useState<Set<number>>(() => new Set())
+  const addingMeetingIdRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    addingMeetingIdRef.current = addingMeetingId
+  }, [addingMeetingId])
+
   const groups = groupsQuery.data ?? []
 
-  /** 切换单条待办的完成状态 */
-  const handleToggleStatus = (actionItemId: number, checked: boolean) => {
+  /** 标记某条待办进入/退出行级并发互斥锁 */
+  const setItemPending = (actionItemId: number, pending: boolean) => {
+    setPendingItemIds((prev) => {
+      const next = new Set(prev)
+      if (pending) {
+        next.add(actionItemId)
+      } else {
+        next.delete(actionItemId)
+      }
+      return next
+    })
+  }
+
+  /** 切换单条待办的完成状态（与同条删除共享行级互斥锁） */
+  const handleToggleStatus = async (actionItemId: number, checked: boolean) => {
+    if (pendingItemIds.has(actionItemId)) return
+    const epoch = getCurrentSessionEpoch()
     const nextStatus: ActionItemStatus = checked ? 'completed' : 'pending'
-    toggleMutation.mutate({ actionItemId, status: nextStatus })
+    setItemPending(actionItemId, true)
+    try {
+      await toggleMutation.mutateAsync({ actionItemId, status: nextStatus })
+    } catch (error) {
+      if (isCurrentSessionEpoch(epoch)) {
+        toast.error(toApiError(error, '更新待办状态失败，请重试').message)
+      }
+    } finally {
+      setItemPending(actionItemId, false)
+    }
   }
 
   /** 打开指定会议的行内新增输入行 */
@@ -58,36 +93,49 @@ export function ActionItemsPage() {
     setDraft(EMPTY_DRAFT)
   }
 
-  /** 提交指定会议的新增待办条目 */
+  /** 提交指定会议的新增待办条目（仅当输入行仍停留在同一会议时自动收起） */
   const handleCreateSubmit = async (e: FormEvent, meetingId: number) => {
     e.preventDefault()
     const title = draft.title.trim()
     if (!title || createMutation.isPending) return
-    await createMutation.mutateAsync({
-      meeting_id: meetingId,
-      title,
-      assignee: draft.assignee.trim() || null,
-      due_date: draft.dueDate.trim() || null,
-    })
-    handleCancelAdd()
+
+    const epoch = getCurrentSessionEpoch()
+    try {
+      await createMutation.mutateAsync({
+        meeting_id: meetingId,
+        title,
+        assignee: draft.assignee.trim() || null,
+        due_date: draft.dueDate.trim() || null,
+      })
+      if (isCurrentSessionEpoch(epoch) && addingMeetingIdRef.current === meetingId) {
+        handleCancelAdd()
+      }
+    } catch (error) {
+      if (isCurrentSessionEpoch(epoch)) {
+        toast.error(toApiError(error, '新增待办失败，请重试').message)
+      }
+    }
   }
 
-  /** 删除单条待办条目 */
-  const handleDeleteItem = (actionItemId: number, meetingId: number) => {
-    deleteMutation.mutate({ actionItemId, meetingId })
+  /** 删除单条待办条目（与同条勾选共享行级互斥锁） */
+  const handleDeleteItem = async (actionItemId: number, meetingId: number) => {
+    if (pendingItemIds.has(actionItemId)) return
+    const epoch = getCurrentSessionEpoch()
+    setItemPending(actionItemId, true)
+    try {
+      await deleteMutation.mutateAsync({ actionItemId, meetingId })
+    } catch (error) {
+      if (isCurrentSessionEpoch(epoch)) {
+        toast.error(toApiError(error, '删除待办失败，请重试').message)
+      }
+    } finally {
+      setItemPending(actionItemId, false)
+    }
   }
-
-  const mutationError = createMutation.isError || toggleMutation.isError || deleteMutation.isError
 
   return (
     <div className="flex-1 overflow-y-auto">
       <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 p-6">
-        {mutationError && (
-          <div className="rounded-md border border-destructive/30 bg-destructive/10 px-3.5 py-2 text-xs text-destructive">
-            操作失败，请重试
-          </div>
-        )}
-
         {groupsQuery.isLoading ? (
           <div className="flex flex-col gap-6">
             {[0, 1].map((idx) => (
@@ -107,7 +155,12 @@ export function ActionItemsPage() {
             ))}
           </div>
         ) : groupsQuery.isError ? (
-          <div className="py-16 text-center text-sm text-destructive">待办加载失败</div>
+          <QueryErrorState
+            bordered
+            error={groupsQuery.error}
+            fallbackMessage="加载待办列表失败"
+            onRetry={() => void groupsQuery.refetch()}
+          />
         ) : groups.length === 0 ? (
           <div className="py-16 text-center text-sm text-muted-foreground">暂无待办事项</div>
         ) : (
@@ -155,16 +208,23 @@ export function ActionItemsPage() {
                 <div className="divide-y rounded-lg border bg-card">
                   {group.items.map((item) => {
                     const isCompleted = item.status === 'completed'
+                    const isItemBusy = pendingItemIds.has(item.id)
                     return (
                       <div
                         key={item.id}
                         className="group flex items-center justify-between gap-4 px-4 py-3 text-sm transition-colors hover:bg-muted/30"
                       >
-                        <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3">
+                        <label
+                          className={cn(
+                            'flex min-w-0 flex-1 items-center gap-3',
+                            isItemBusy ? 'cursor-not-allowed opacity-60' : 'cursor-pointer',
+                          )}
+                        >
                           <Checkbox
                             checked={isCompleted}
+                            disabled={isItemBusy}
                             onCheckedChange={(checked) =>
-                              handleToggleStatus(item.id, Boolean(checked))
+                              void handleToggleStatus(item.id, Boolean(checked))
                             }
                           />
                           <span
@@ -184,8 +244,9 @@ export function ActionItemsPage() {
                             type="button"
                             variant="ghost"
                             size="icon"
+                            disabled={isItemBusy}
                             className="h-6 w-6 cursor-pointer text-muted-foreground/70 opacity-0 transition-opacity group-hover:opacity-100 hover:text-destructive focus-visible:opacity-100"
-                            onClick={() => handleDeleteItem(item.id, group.meeting_id)}
+                            onClick={() => void handleDeleteItem(item.id, group.meeting_id)}
                             title="删除待办"
                             aria-label="删除待办"
                           >
@@ -222,6 +283,7 @@ export function ActionItemsPage() {
                           setDraft((prev) => ({ ...prev, assignee: e.target.value }))
                         }
                         placeholder="负责人"
+                        maxLength={64}
                         className="h-8 w-24 shrink-0 text-xs"
                         disabled={createMutation.isPending}
                       />
@@ -229,6 +291,7 @@ export function ActionItemsPage() {
                         value={draft.dueDate}
                         onChange={(e) => setDraft((prev) => ({ ...prev, dueDate: e.target.value }))}
                         placeholder="截止时间"
+                        maxLength={64}
                         className="h-8 w-28 shrink-0 text-xs"
                         disabled={createMutation.isPending}
                       />
