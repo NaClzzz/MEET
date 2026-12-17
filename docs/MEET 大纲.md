@@ -232,12 +232,17 @@ MEET/
 基于 LangGraph `AsyncPostgresSaver` + `interrupt()` / `Command(resume=...)` 实现可恢复的挂起审阅态；自然语言指令触发后，Agent 只对受影响的 `section` 或 `action_items` 输出**局部变更（Diff / Patch）**，前端展示变更并由用户确认后再原子归档。
 
 2. 对话升级为 Agentic RAG（亮点 2）  
-**结构化与非结构化双轨路由（Router / 轻量 Tool Calling）**
 **PostgreSQL 原生 Hybrid Search（向量 + 中文关键词 + RRF 融合 + 可选 Rerank）**
 **多轮指代消解与条件式 Query 改写（Conditional Query Rewrite）**
+**结构化与非结构化双轨路由（Router / 轻量 Tool Calling）**
 **多粒度检索与上下文窗口扩展（Window Expansion）**
+**小模型 / decision 模型：路由 / 重排序**
 
-   - [ ] 前端流式展示 **工具调用状态卡片**（如“正在检索会议片段…”、“正在查询待办表…”）和可点击的**原文引用来源**。
+2. Eval 落地  
+   - [ ] 步骤 1（Eval 基础设施 + 基线跑分）：补 llm.py 轻量 usage/耗时采集 → 建 backend/evals/（固定 Seed 数据 + RAG 评测集 + Graph 评测集 + 报告生成脚本）→ 跑完并锁定基线结果。
+   - [ ] 步骤 2（开发 Agentic RAG）：按你列的方向落地 PG Hybrid Search + 条件改写 + 邻域扩展 + Decision/路由/门控 + Tool Calling + 前端 SSE 状态展示。
+   - [ ] 步骤 3（优化 minutes_graph）：落地重试复用 patch_engine + Prefix Cache 前缀对齐 + 紧凑 JSON + httpx.AsyncClient 连接池复用。
+   - [ ] 步骤 4（复测 & 产出对比报告）：用同一套 Eval 脚本跑优化后版本，自动生成 Baseline vs Optimized 对比表。
 
 3. **逐字稿体验打磨**：补上 AI 建议说话人、人工修订说话人、以及 `@tanstack/react-virtual` 长列表虚拟滚动。
 
