@@ -42,7 +42,7 @@ export interface ChatStreamRequest {
   history?: ChatHistoryMessage[]
 }
 
-/** 前端内存态展示的单条对话消息 */
+/** 前端展示与本地持久化的单条对话消息 */
 export interface ChatMessage {
   id: string
   role: ChatRole

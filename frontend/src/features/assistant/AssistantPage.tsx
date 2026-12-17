@@ -18,9 +18,10 @@ function createMessageId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
 }
 
-/** 全局 AI 助手一级视图（左侧已归档会议范围 + 右侧内存态单会话 SSE 流式问答） */
+/** 全局 AI 助手一级视图（左侧已归档会议范围 + 右侧本地持久化单会话 SSE 流式问答） */
 export function AssistantPage() {
   const queryClient = useQueryClient()
+  const token = useAuthStore((state) => state.token)
   const userId = useAuthStore((state) => state.user?.id ?? null)
   const { data: archivedMeetings = [], isLoading, isError, error, refetch } = useChatMeetingsQuery()
 
@@ -51,8 +52,9 @@ export function AssistantPage() {
     }
   }, [finalizeStreamingMessages, setActiveAbortController])
 
-  // 同步当前登录用户：切换演示账号时中断在途流、清空内存会话并重置会议范围选择
+  // 同步当前登录用户：切换演示账号或登出时中断在途流、清空会话并重置会议范围选择
   useEffect(() => {
+    if (token && userId === null) return
     if (previousUserIdRef.current !== userId) {
       previousUserIdRef.current = userId
       abortControllerRef.current?.abort()
@@ -60,7 +62,7 @@ export function AssistantPage() {
       setIsStreaming(false)
     }
     syncUser(userId)
-  }, [userId, syncUser])
+  }, [token, userId, syncUser])
 
   // 自动过滤已解除归档或已删除的会议 ID
   const archivedIdSet = useMemo(
@@ -91,7 +93,7 @@ export function AssistantPage() {
     abortActiveStream()
   }
 
-  /** 开启新对话：中断在途流并清空当前内存消息 */
+  /** 开启新对话：中断在途流并清空当前会话消息 */
   const handleNewChat = () => {
     abortControllerRef.current?.abort()
     abortControllerRef.current = null
