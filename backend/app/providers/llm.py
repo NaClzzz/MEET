@@ -11,17 +11,26 @@ from openai import AsyncOpenAI
 from app.core.config import settings
 from app.schemas.minutes import (
     MINUTES_JSON_SCHEMA,
+    MINUTES_REVISION_PATCH_JSON_SCHEMA,
     SEMANTIC_CRITIC_JSON_SCHEMA,
+    ActionItemPatchOp,
     GeneratedActionItem,
     GeneratedKeyDecision,
     GeneratedMinutesOverview,
     GeneratedMinutesPayload,
     GeneratedMinutesSection,
+    KeyDecisionPatchOp,
+    MinutesRevisionPatchPayload,
+    SectionPatchOp,
     SemanticReviewPayload,
 )
 
 # 提取 Prompt 中 [S{segment_id}] 标记的正则表达式
 _SEGMENT_TAG_RE = re.compile(r"\[S(\d+)\b")
+# 提取 Prompt 中既有条目稳定 ID（dec_*/sec_*/act_*）的正则表达式
+_DECISION_ID_RE = re.compile(r"\b(dec_[A-Za-z0-9_]+)\b")
+_SECTION_ID_RE = re.compile(r"\b(sec_[A-Za-z0-9_]+)\b")
+_ACTION_ID_RE = re.compile(r"\b(act_[A-Za-z0-9_]+)\b")
 
 
 class LLMError(RuntimeError):
@@ -59,6 +68,14 @@ class LLMProvider(ABC):
         user_prompt: str,
     ) -> SemanticReviewPayload:
         """调用大模型基于会议原始资料对草稿纪要执行语义审阅"""
+
+    @abstractmethod
+    async def generate_minutes_revision_patch(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+    ) -> MinutesRevisionPatchPayload:
+        """调用大模型按稳定条目 ID 生成结构化纪要局部修订 Patch"""
 
     @abstractmethod
     def stream_chat_completion(
@@ -173,6 +190,24 @@ class OpenAICompatibleLLMProvider(LLMProvider):
             return SemanticReviewPayload.model_validate_json(raw_json)
         except Exception as exc:
             raise LLMError(f"语义审阅输出未能通过结构化校验: {exc}") from exc
+
+    async def generate_minutes_revision_patch(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+    ) -> MinutesRevisionPatchPayload:
+        """显式关闭思考模式调用局部修订 Patch 生成并解析为严格结构化模型"""
+        raw_json = await self._request_structured_json(
+            schema_name="minutes_revision_patch",
+            json_schema=MINUTES_REVISION_PATCH_JSON_SCHEMA,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            enable_thinking=False,
+        )
+        try:
+            return MinutesRevisionPatchPayload.model_validate_json(raw_json)
+        except Exception as exc:
+            raise LLMError(f"局部修订 Patch 输出未能通过结构化校验: {exc}") from exc
 
     async def stream_chat_completion(
         self,
@@ -311,6 +346,76 @@ class MockLLMProvider(LLMProvider):
         """离线测试与本地演示用确定性语义审阅结果（默认通过）"""
         _ = (system_prompt, user_prompt)
         return SemanticReviewPayload(passed=True, issues=[])
+
+    async def generate_minutes_revision_patch(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+    ) -> MinutesRevisionPatchPayload:
+        """离线测试与本地演示用确定性局部修订 Patch 生成器（按上下文真实 ID 产出最小局部变更）"""
+        _ = system_prompt
+        seg_ids = list(dict.fromkeys(int(m) for m in _SEGMENT_TAG_RE.findall(user_prompt)))
+        first_cite = seg_ids[:1]
+        decision_ids = list(dict.fromkeys(_DECISION_ID_RE.findall(user_prompt)))
+        section_ids = list(dict.fromkeys(_SECTION_ID_RE.findall(user_prompt)))
+        action_ids = list(dict.fromkeys(_ACTION_ID_RE.findall(user_prompt)))
+
+        instruction = ""
+        lines = user_prompt.splitlines()
+        for idx, line in enumerate(lines):
+            if "用户修订指令" in line and idx + 1 < len(lines):
+                instruction = lines[idx + 1].strip()
+                break
+        hint = instruction[:60] if instruction else "已按指令优化表述"
+
+        decision_ops: list[KeyDecisionPatchOp] = []
+        section_ops: list[SectionPatchOp] = []
+        action_ops: list[ActionItemPatchOp] = []
+        summary_update: str | None = None
+
+        if "删除" in hint and len(action_ids) >= 2:
+            action_ops.append(ActionItemPatchOp(op="delete", target_id=action_ids[-1]))
+        elif "新增" in hint or "补充待办" in hint:
+            action_ops.append(
+                ActionItemPatchOp(
+                    op="add",
+                    target_id=None,
+                    title=f"补充落实：{hint}",
+                    assignee="林川",
+                    due_date=None,
+                    citation_segment_ids=first_cite,
+                )
+            )
+        elif section_ids:
+            section_ops.append(
+                SectionPatchOp(
+                    op="update",
+                    target_id=section_ids[0],
+                    title=None,
+                    overview=f"已根据指令「{hint}」精炼该议题核心结论。",
+                    detail=None,
+                    citation_segment_ids=None,
+                )
+            )
+        elif decision_ids:
+            decision_ops.append(
+                KeyDecisionPatchOp(
+                    op="update",
+                    target_id=decision_ids[0],
+                    text=f"修订结论：{hint}",
+                    citation_segment_ids=None,
+                )
+            )
+        else:
+            summary_update = f"已根据修订指令「{hint}」更新本次会议纪要总览。"
+
+        return MinutesRevisionPatchPayload(
+            change_summary=f"已按指令「{hint}」生成局部修订方案。",
+            summary_update=summary_update,
+            key_decisions_ops=decision_ops,
+            sections_ops=section_ops,
+            action_items_ops=action_ops,
+        )
 
     async def stream_chat_completion(
         self,

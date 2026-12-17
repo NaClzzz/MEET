@@ -10,6 +10,7 @@ from app.core.database import Base
 if TYPE_CHECKING:
     from app.models.action_item import ActionItem
     from app.models.meeting import Meeting
+    from app.models.minutes_revision import MinutesRevision
 
 
 class MeetingMinutes(Base):
@@ -67,6 +68,10 @@ class MeetingMinutes(Base):
 
     meeting: Mapped["Meeting"] = relationship(back_populates="minutes")
     action_items: Mapped[list["ActionItem"]] = relationship(
+        back_populates="minutes",
+        cascade="all, delete-orphan",
+    )
+    revisions: Mapped[list["MinutesRevision"]] = relationship(
         back_populates="minutes",
         cascade="all, delete-orphan",
     )

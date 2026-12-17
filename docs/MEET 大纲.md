@@ -228,7 +228,7 @@ MEET/
      - **确定性代码校验（0 成本）**：校验时间戳 / `segment_id` 是否真实存在于数据库、待办字段完整性、JSON 结构合法性；
      - **LLM 语义审阅**：对照会议议程（`meeting.agenda`）检查是否漏掉关键议题、是否存在原文无依据的幻觉结论；
      - **有界定向重写**：不通过时把具体错误清单回传生成节点做定向修正，限制 `max_retries <= 2`，防止死循环和成本失控。  
-   - [ ] 加上 **HITL 人机协同 + 自然语言局部修订**  
+   - [x] 加上 **HITL 人机协同 + 自然语言局部修订**  
 基于 LangGraph `AsyncPostgresSaver` + `interrupt()` / `Command(resume=...)` 实现可恢复的挂起审阅态；自然语言指令触发后，Agent 只对受影响的 `section` 或 `action_items` 输出**局部变更（Diff / Patch）**，前端展示变更并由用户确认后再原子归档。
 
 2. 对话升级为 Agentic RAG（亮点 2）  

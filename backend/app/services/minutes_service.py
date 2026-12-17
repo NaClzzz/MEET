@@ -2,10 +2,11 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
-from typing import Literal, cast
+from typing import Any, Literal, cast
 from uuid import uuid4
 
 from fastapi import HTTPException, status
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,6 +14,15 @@ from app.agents.minutes_graph import (
     MaterialSegmentContext,
     MeetingMeta,
     invoke_minutes_graph,
+)
+from app.agents.minutes_revision_graph import (
+    has_pending_revision_interrupt,
+    resume_minutes_revision_graph,
+    start_minutes_revision_graph,
+)
+from app.core.checkpointer import (
+    delete_checkpointer_threads,
+    minutes_checkpointer_manager,
 )
 from app.core.config import settings
 from app.core.database import async_session_factory
@@ -23,6 +33,7 @@ from app.models.material import Material
 from app.models.material_segment import MaterialSegment
 from app.models.meeting import Meeting
 from app.models.meeting_minutes import MeetingMinutes
+from app.models.minutes_revision import MinutesRevision
 from app.models.transcription_task import TranscriptionTask
 from app.providers.embedding import EmbeddingProvider
 from app.providers.llm import LLMProvider
@@ -31,10 +42,15 @@ from app.schemas.minutes import (
     MAX_CITATIONS_PER_ITEM,
     MeetingMinutesResponse,
     MinutesActionItem,
+    MinutesActiveRevisionResponse,
     MinutesCitation,
     MinutesGenerationStage,
     MinutesOverview,
     MinutesQualityReport,
+    MinutesRevisionPatchPayload,
+    MinutesRevisionPreviewPayload,
+    MinutesRevisionStage,
+    MinutesRevisionStatus,
     MinutesSectionItem,
     MinutesStatus,
     MinutesUpdateRequest,
@@ -52,7 +68,11 @@ logger = logging.getLogger(__name__)
 _SAFE_MINUTES_BUSINESS_MESSAGES = {
     "所选资料不包含有效文本片段，无法生成纪要",
     "生成结果未满足基本结构要求，请重试",
+    "局部修订未能生成符合结构要求的变更方案，请调整指令后重试",
 }
+
+# 处于写互斥期的活跃局部修订状态集合
+_ACTIVE_REVISION_STATUSES = ("running", "awaiting_confirmation")
 
 
 def _format_minutes_error(exc: Exception) -> str:
@@ -67,7 +87,104 @@ def _format_minutes_error(exc: Exception) -> str:
     )[:1000]
 
 
-def _to_minutes_response(minutes: MeetingMinutes) -> MeetingMinutesResponse:
+def _format_revision_error(exc: Exception) -> str:
+    """将后台局部修订异常脱敏为受控可读中文提示，禁止透传原始 SDK 或底层堆栈"""
+    raw = str(exc).strip()
+    if raw in _SAFE_MINUTES_BUSINESS_MESSAGES:
+        return raw
+    return sanitize_upstream_error(
+        exc,
+        fallback="AI 局部修订失败，请调整指令后重试",
+        timeout_message="AI 局部修订调用模型超时，请稍后重试",
+    )[:1000]
+
+
+def _to_active_revision_response(revision: MinutesRevision) -> MinutesActiveRevisionResponse:
+    """将 MinutesRevision ORM 实体组装为前端透出的活跃修订 DTO"""
+    patch_model: MinutesRevisionPatchPayload | None = None
+    if revision.patch_payload is not None:
+        try:
+            patch_model = MinutesRevisionPatchPayload.model_validate(revision.patch_payload)
+        except Exception:
+            logger.warning(
+                "解析历史修订 patch_payload 失败 (revision_id=%s)",
+                revision.revision_id,
+                exc_info=True,
+            )
+
+    preview_model: MinutesRevisionPreviewPayload | None = None
+    if revision.preview_payload is not None:
+        try:
+            preview_model = MinutesRevisionPreviewPayload.model_validate(revision.preview_payload)
+        except Exception:
+            logger.warning(
+                "解析历史修订 preview_payload 失败 (revision_id=%s)",
+                revision.revision_id,
+                exc_info=True,
+            )
+
+    return MinutesActiveRevisionResponse(
+        revision_id=revision.revision_id,
+        thread_id=revision.thread_id,
+        status=cast(MinutesRevisionStatus, revision.status),
+        stage=cast(MinutesRevisionStage, revision.stage),
+        instruction=revision.instruction,
+        change_summary=revision.change_summary,
+        patch=patch_model,
+        preview=preview_model,
+        validation_warnings=[str(w) for w in (revision.validation_warnings or [])],
+        retry_count=revision.retry_count,
+        error_message=revision.error_message,
+        created_at=revision.created_at,
+        updated_at=revision.updated_at,
+        resolved_at=revision.resolved_at,
+    )
+
+
+async def _load_visible_revision(
+    db: AsyncSession,
+    minutes: MeetingMinutes,
+) -> MinutesActiveRevisionResponse | None:
+    """加载需透出至纪要详情的当前活跃修订（running/awaiting_confirmation 或同基线最近失败记录）"""
+    latest = await db.scalar(
+        select(MinutesRevision)
+        .where(MinutesRevision.minutes_id == minutes.id)
+        .order_by(MinutesRevision.id.desc())
+        .limit(1)
+    )
+    if latest is None:
+        return None
+    if latest.status in _ACTIVE_REVISION_STATUSES:
+        return _to_active_revision_response(latest)
+    if (
+        latest.status == "failed"
+        and minutes.status == "draft"
+        and latest.base_updated_at == minutes.updated_at
+    ):
+        return _to_active_revision_response(latest)
+    return None
+
+
+async def _get_active_revision_for_update(
+    db: AsyncSession,
+    minutes_id: int,
+) -> MinutesRevision | None:
+    """在既有 Meeting -> MeetingMinutes 行锁内查询并锁定当前活跃修订记录"""
+    return await db.scalar(
+        select(MinutesRevision)
+        .where(
+            MinutesRevision.minutes_id == minutes_id,
+            MinutesRevision.status.in_(_ACTIVE_REVISION_STATUSES),
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+
+
+def _to_minutes_response(
+    minutes: MeetingMinutes,
+    active_revision: MinutesActiveRevisionResponse | None = None,
+) -> MeetingMinutesResponse:
     """将 MeetingMinutes ORM 实体组装为前后端响应 DTO（兼容历史无引用及字符串结论格式）"""
     sections = [
         MinutesSectionItem(
@@ -111,6 +228,7 @@ def _to_minutes_response(minutes: MeetingMinutes) -> MeetingMinutesResponse:
         sections=sections,
         action_items=action_items,
         quality_report=quality_report,
+        active_revision=active_revision,
         error_message=minutes.error_message,
         archived_at=minutes.archived_at,
         created_at=minutes.created_at,
@@ -279,7 +397,8 @@ async def get_meeting_minutes(
     )
     if minutes is None:
         return None
-    return _to_minutes_response(minutes)
+    active_revision = await _load_visible_revision(db, minutes)
+    return _to_minutes_response(minutes, active_revision=active_revision)
 
 
 async def start_minutes_generation(
@@ -287,6 +406,7 @@ async def start_minutes_generation(
     meeting_id: int,
     user_id: int,
     material_ids: list[int] | None,
+    checkpointer: BaseCheckpointSaver[Any] | None = None,
 ) -> tuple[MeetingMinutesResponse, list[int], str]:
     """按 Meeting -> MeetingMinutes 行锁互斥受理初次或覆盖重生成，签发本轮 generation_id"""
     await get_owned_meeting(db, meeting_id, user_id, for_update=True)
@@ -301,6 +421,14 @@ async def start_minutes_generation(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="纪要正在生成中，请勿重复提交",
+        )
+    active_revision = (
+        await _get_active_revision_for_update(db, existing.id) if existing is not None else None
+    )
+    if active_revision is not None and active_revision.status == "running":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="纪要正在 AI 局部修订中，请稍后再重新生成",
         )
 
     ready_ids = await _list_ready_material_ids(db, meeting_id)
@@ -329,7 +457,14 @@ async def start_minutes_generation(
         resolved_ids = deduped
 
     generation_id = str(uuid4())
+    now = datetime.now(timezone.utc)
+    superseded_thread_ids: list[str] = []
     if existing is not None:
+        if active_revision is not None and active_revision.status == "awaiting_confirmation":
+            active_revision.status = "superseded"
+            active_revision.resolved_at = now
+            active_revision.updated_at = now
+            superseded_thread_ids.append(active_revision.thread_id)
         if existing.status == "archived":
             await db.execute(delete(ActionItem).where(ActionItem.meeting_id == meeting_id))
             await db.execute(delete(KnowledgeChunk).where(KnowledgeChunk.meeting_id == meeting_id))
@@ -340,7 +475,7 @@ async def start_minutes_generation(
         existing.quality_report = None
         existing.source_material_ids = resolved_ids
         existing.error_message = None
-        existing.updated_at = datetime.now(timezone.utc)
+        existing.updated_at = now
         minutes = existing
     else:
         minutes = MeetingMinutes(
@@ -362,6 +497,8 @@ async def start_minutes_generation(
     await db.flush()
     dto = _to_minutes_response(minutes)
     await db.commit()
+    if superseded_thread_ids:
+        await delete_checkpointer_threads(checkpointer, superseded_thread_ids)
     return dto, resolved_ids, generation_id
 
 
@@ -539,6 +676,28 @@ async def update_meeting_minutes(
             status_code=status.HTTP_409_CONFLICT,
             detail="仅待修订状态的纪要允许编辑，已归档纪要请先解除归档",
         )
+    active_revision = await _get_active_revision_for_update(db, minutes.id)
+    if active_revision is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="当前存在进行中或待确认的 AI 局部修订，请先应用或放弃后再编辑",
+        )
+    if payload.base_updated_at is not None:
+        expected_ts = (
+            payload.base_updated_at.astimezone(timezone.utc)
+            if payload.base_updated_at.tzinfo is not None
+            else payload.base_updated_at.replace(tzinfo=timezone.utc)
+        )
+        current_ts = (
+            minutes.updated_at.astimezone(timezone.utc)
+            if minutes.updated_at.tzinfo is not None
+            else minutes.updated_at.replace(tzinfo=timezone.utc)
+        )
+        if expected_ts != current_ts:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="编辑期间纪要内容已被更新，请刷新核对后再保存",
+            )
 
     live_segments = await _load_meeting_segment_map(db, meeting_id)
     existing_snapshots = _collect_existing_citation_snapshots(minutes)
@@ -621,6 +780,17 @@ async def archive_meeting_minutes(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="仅待修订状态的纪要允许归档",
+        )
+    stage1_active_revision = await db.scalar(
+        select(MinutesRevision.id).where(
+            MinutesRevision.minutes_id == minutes.id,
+            MinutesRevision.status.in_(_ACTIVE_REVISION_STATUSES),
+        )
+    )
+    if stage1_active_revision is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="当前存在进行中或待确认的 AI 局部修订，请先应用或放弃后再归档",
         )
 
     expected_meeting_title = meeting.title
@@ -712,6 +882,13 @@ async def archive_meeting_minutes(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="仅待修订状态的纪要允许归档",
+        )
+    stage3_active_revision = await _get_active_revision_for_update(db, locked_minutes.id)
+    if stage3_active_revision is not None:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="归档期间存在进行中或待确认的 AI 局部修订，请先处理后再归档",
         )
     if locked_minutes.updated_at != expected_updated_at:
         await db.rollback()
@@ -836,8 +1013,9 @@ async def delete_meeting_minutes(
     db: AsyncSession,
     meeting_id: int,
     user_id: int,
+    checkpointer: BaseCheckpointSaver[Any] | None = None,
 ) -> None:
-    """按 Meeting -> MeetingMinutes 行锁互斥删除非生成中的会议纪要并清理关联待办与向量切片"""
+    """按 Meeting -> MeetingMinutes 行锁互斥删除非生成/非修订中的纪要并清理待办、向量切片与检查点"""
     await get_owned_meeting(db, meeting_id, user_id, for_update=True)
     minutes = await db.scalar(
         select(MeetingMinutes)
@@ -852,15 +1030,399 @@ async def delete_meeting_minutes(
             status_code=status.HTTP_409_CONFLICT,
             detail="纪要正在生成中，暂不支持删除",
         )
+    active_revision = await _get_active_revision_for_update(db, minutes.id)
+    if active_revision is not None and active_revision.status == "running":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="纪要正在 AI 局部修订中，暂不支持删除",
+        )
 
+    thread_ids = list(
+        (
+            await db.scalars(
+                select(MinutesRevision.thread_id).where(MinutesRevision.minutes_id == minutes.id)
+            )
+        ).all()
+    )
     await db.execute(delete(KnowledgeChunk).where(KnowledgeChunk.meeting_id == meeting_id))
     await db.delete(minutes)
     await db.commit()
+    await delete_checkpointer_threads(checkpointer, thread_ids)
 
 
-async def recover_interrupted_minutes(db: AsyncSession) -> int:
-    """单应用 Worker 冷启动恢复：将遗留中断的 generating 纪要收敛为 failed 并清空 generation_id"""
-    result = await db.execute(
+async def start_minutes_revision(
+    db: AsyncSession,
+    meeting_id: int,
+    user_id: int,
+    instruction: str,
+) -> tuple[MeetingMinutesResponse, int, str, str]:
+    """按 Meeting -> MeetingMinutes 行锁受理单轮自然语言局部修订，返回 (纪要DTO, minutes_id, revision_id, thread_id)"""
+    await get_owned_meeting(db, meeting_id, user_id, for_update=True)
+    minutes = await db.scalar(
+        select(MeetingMinutes)
+        .where(MeetingMinutes.meeting_id == meeting_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if minutes is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="会议纪要不存在")
+    if minutes.status != "draft":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="仅待修订状态的纪要支持 AI 局部修订，已归档纪要请先解除归档",
+        )
+    active_revision = await _get_active_revision_for_update(db, minutes.id)
+    if active_revision is not None:
+        detail = (
+            "已有 AI 局部修订正在执行中，请稍候"
+            if active_revision.status == "running"
+            else "存在尚未确认的 AI 局部修订，请先应用或放弃后再发起新修订"
+        )
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
+
+    revision_id = str(uuid4())
+    thread_id = f"minutes-rev-{meeting_id}-{revision_id}"
+    now = datetime.now(timezone.utc)
+    revision = MinutesRevision(
+        revision_id=revision_id,
+        meeting_id=meeting_id,
+        minutes_id=minutes.id,
+        thread_id=thread_id,
+        status="running",
+        stage="PREPARING_REVISION",
+        instruction=instruction,
+        base_updated_at=minutes.updated_at,
+        validation_warnings=[],
+        retry_count=0,
+        created_by=user_id,
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(revision)
+    await db.flush()
+    dto = _to_minutes_response(minutes, active_revision=_to_active_revision_response(revision))
+    await db.commit()
+    return dto, minutes.id, revision_id, thread_id
+
+
+async def _update_revision_stage(
+    revision_id: str,
+    stage: MinutesRevisionStage,
+) -> None:
+    """在独立短事务内按 (revision_id, status='running') 条件更新局部修订阶段"""
+    async with async_session_factory() as db:
+        await db.execute(
+            update(MinutesRevision)
+            .where(
+                MinutesRevision.revision_id == revision_id,
+                MinutesRevision.status == "running",
+            )
+            .values(stage=stage, updated_at=datetime.now(timezone.utc))
+        )
+        await db.commit()
+
+
+async def _mark_revision_failed(
+    revision_id: str,
+    error_message: str,
+) -> None:
+    """在独立短事务内按 (revision_id, status='running') 条件将修订置为失败态（不触碰原草稿）"""
+    now = datetime.now(timezone.utc)
+    async with async_session_factory() as db:
+        await db.execute(
+            update(MinutesRevision)
+            .where(
+                MinutesRevision.revision_id == revision_id,
+                MinutesRevision.status == "running",
+            )
+            .values(
+                status="failed",
+                stage="FAILED",
+                error_message=error_message[:1000],
+                updated_at=now,
+                resolved_at=now,
+            )
+        )
+        await db.commit()
+
+
+async def run_minutes_revision(
+    meeting_id: int,
+    minutes_id: int,
+    revision_id: str,
+    thread_id: str,
+    llm_provider: LLMProvider,
+    checkpointer: BaseCheckpointSaver[Any],
+) -> None:
+    """后台异步执行局部修订 HITL LangGraph 至 interrupt() 挂起并持久化预览快照"""
+    try:
+        async with async_session_factory() as db:
+            meeting = await db.scalar(select(Meeting).where(Meeting.id == meeting_id))
+            minutes = await db.scalar(
+                select(MeetingMinutes).where(MeetingMinutes.id == minutes_id)
+            )
+            revision = await db.scalar(
+                select(MinutesRevision).where(MinutesRevision.revision_id == revision_id)
+            )
+            if (
+                meeting is None
+                or minutes is None
+                or revision is None
+                or minutes.status != "draft"
+                or revision.status != "running"
+                or minutes.updated_at != revision.base_updated_at
+            ):
+                logger.info(
+                    "跳过已失效的局部修订任务 (meeting_id=%s, minutes_id=%s, revision_id=%s)",
+                    meeting_id,
+                    minutes_id,
+                    revision_id,
+                )
+                return
+
+            meeting_meta = MeetingMeta(
+                title=meeting.title,
+                start_time=meeting.start_time.isoformat() if meeting.start_time else None,
+                end_time=meeting.end_time.isoformat() if meeting.end_time else None,
+                host=meeting.host,
+                participants=meeting.participants,
+                agenda=meeting.agenda,
+            )
+            base_dto = _to_minutes_response(minutes)
+            base_draft = {
+                "overview": base_dto.overview.model_dump(),
+                "sections": [sec.model_dump() for sec in base_dto.sections],
+                "action_items": [item.model_dump() for item in base_dto.action_items],
+            }
+            existing_snapshots = _collect_existing_citation_snapshots(minutes)
+            segments = await _load_segments_for_materials(
+                db, meeting_id, base_dto.source_material_ids
+            )
+            instruction = revision.instruction
+
+        # 锁外调用局部修订 HITL 图，直至 human_review 的 interrupt() 挂起
+        paused = await start_minutes_revision_graph(
+            llm_provider=llm_provider,
+            checkpointer=checkpointer,
+            thread_id=thread_id,
+            meeting_meta=meeting_meta,
+            segments=segments,
+            base_draft=base_draft,
+            existing_snapshots=existing_snapshots,
+            instruction=instruction,
+            on_stage_change=lambda stage: _update_revision_stage(revision_id, stage),
+        )
+
+        # 挂起落库短写事务：按 Meeting -> MeetingMinutes -> MinutesRevision 锁序复核令牌与基线
+        async with async_session_factory() as db:
+            locked_meeting = await db.scalar(
+                select(Meeting).where(Meeting.id == meeting_id).with_for_update()
+            )
+            if locked_meeting is None:
+                await db.rollback()
+                return
+            locked_minutes = await db.scalar(
+                select(MeetingMinutes)
+                .where(MeetingMinutes.id == minutes_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            locked_revision = await db.scalar(
+                select(MinutesRevision)
+                .where(MinutesRevision.revision_id == revision_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            if (
+                locked_minutes is None
+                or locked_revision is None
+                or locked_minutes.status != "draft"
+                or locked_revision.status != "running"
+                or locked_minutes.updated_at != locked_revision.base_updated_at
+            ):
+                logger.warning(
+                    "丢弃迟到或基线过期的局部修订挂起结果 (meeting_id=%s, revision_id=%s)",
+                    meeting_id,
+                    revision_id,
+                )
+                await db.rollback()
+                await delete_checkpointer_threads(checkpointer, [thread_id])
+                return
+
+            locked_revision.status = "awaiting_confirmation"
+            locked_revision.stage = "AWAITING_CONFIRMATION"
+            locked_revision.change_summary = paused.change_summary
+            locked_revision.patch_payload = paused.patch.model_dump()
+            locked_revision.preview_payload = paused.preview.model_dump()
+            locked_revision.validation_warnings = list(paused.validation_warnings)
+            locked_revision.retry_count = paused.retry_count
+            locked_revision.error_message = None
+            locked_revision.updated_at = datetime.now(timezone.utc)
+            await db.commit()
+    except Exception as exc:
+        logger.exception(
+            "后台纪要局部修订失败 (meeting_id=%s, minutes_id=%s, revision_id=%s)",
+            meeting_id,
+            minutes_id,
+            revision_id,
+        )
+        await _mark_revision_failed(revision_id, _format_revision_error(exc))
+        await delete_checkpointer_threads(checkpointer, [thread_id])
+
+
+async def accept_minutes_revision(
+    db: AsyncSession,
+    meeting_id: int,
+    user_id: int,
+    revision_id: str,
+    checkpointer: BaseCheckpointSaver[Any],
+) -> MeetingMinutesResponse:
+    """按 Meeting -> MeetingMinutes -> MinutesRevision 行锁复核基线、恢复 interrupt 并原子应用变更"""
+    await get_owned_meeting(db, meeting_id, user_id, for_update=True)
+    minutes = await db.scalar(
+        select(MeetingMinutes)
+        .where(MeetingMinutes.meeting_id == meeting_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if minutes is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="会议纪要不存在")
+
+    revision = await db.scalar(
+        select(MinutesRevision)
+        .where(
+            MinutesRevision.minutes_id == minutes.id,
+            MinutesRevision.revision_id == revision_id,
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if revision is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="局部修订记录不存在")
+    if minutes.status != "draft":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="仅待修订状态的纪要允许应用局部修订",
+        )
+    if revision.status != "awaiting_confirmation":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="当前修订不处于待确认状态，无法应用",
+        )
+    if minutes.updated_at != revision.base_updated_at:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="修订期间纪要草稿已发生变更，请放弃本次修订后重新发起",
+        )
+
+    if not await has_pending_revision_interrupt(
+        checkpointer=checkpointer,
+        thread_id=revision.thread_id,
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="挂起的修订检查点已失效，请放弃后重新发起修订",
+        )
+
+    resumed = await resume_minutes_revision_graph(
+        checkpointer=checkpointer,
+        thread_id=revision.thread_id,
+        decision="accept",
+    )
+    if not resumed.applied or resumed.final_draft is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="恢复局部修订状态失败，请放弃后重试",
+        )
+
+    now = datetime.now(timezone.utc)
+    final_draft = resumed.final_draft
+    minutes.summary = final_draft.overview.summary
+    minutes.key_decisions = [item.model_dump() for item in final_draft.overview.key_decisions]
+    minutes.sections = [sec.model_dump() for sec in final_draft.sections]
+    minutes.action_items_draft = [item.model_dump() for item in final_draft.action_items]
+    if isinstance(minutes.quality_report, dict):
+        minutes.quality_report = {**minutes.quality_report, "stale_after_edit": True}
+    minutes.updated_at = now
+
+    revision.status = "applied"
+    revision.stage = "APPLIED"
+    revision.resolved_at = now
+    revision.updated_at = now
+
+    await db.flush()
+    dto = _to_minutes_response(minutes, active_revision=None)
+    await db.commit()
+    await delete_checkpointer_threads(checkpointer, [revision.thread_id])
+    return dto
+
+
+async def reject_minutes_revision(
+    db: AsyncSession,
+    meeting_id: int,
+    user_id: int,
+    revision_id: str,
+    checkpointer: BaseCheckpointSaver[Any],
+) -> MeetingMinutesResponse:
+    """按 Meeting -> MeetingMinutes -> MinutesRevision 行锁恢复 interrupt 放弃提案并保留原草稿"""
+    await get_owned_meeting(db, meeting_id, user_id, for_update=True)
+    minutes = await db.scalar(
+        select(MeetingMinutes)
+        .where(MeetingMinutes.meeting_id == meeting_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if minutes is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="会议纪要不存在")
+
+    revision = await db.scalar(
+        select(MinutesRevision)
+        .where(
+            MinutesRevision.minutes_id == minutes.id,
+            MinutesRevision.revision_id == revision_id,
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if revision is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="局部修订记录不存在")
+    if revision.status != "awaiting_confirmation":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="当前修订不处于待确认状态，无法放弃",
+        )
+
+    # 若检查点仍存在则通过 Command(resume) 正常结束图；若意外丢失则优雅降级直接解锁草稿
+    if await has_pending_revision_interrupt(
+        checkpointer=checkpointer,
+        thread_id=revision.thread_id,
+    ):
+        await resume_minutes_revision_graph(
+            checkpointer=checkpointer,
+            thread_id=revision.thread_id,
+            decision="reject",
+        )
+
+    now = datetime.now(timezone.utc)
+    revision.status = "rejected"
+    revision.stage = "REJECTED"
+    revision.resolved_at = now
+    revision.updated_at = now
+
+    await db.flush()
+    dto = _to_minutes_response(minutes, active_revision=None)
+    await db.commit()
+    await delete_checkpointer_threads(checkpointer, [revision.thread_id])
+    return dto
+
+
+async def recover_interrupted_minutes(
+    db: AsyncSession,
+    checkpointer: BaseCheckpointSaver[Any] | None = None,
+) -> int:
+    """单应用 Worker 冷启动恢复：收敛中断的 generating 纪要与 running 局部修订，保留 awaiting_confirmation"""
+    now = datetime.now(timezone.utc)
+    gen_result = await db.execute(
         update(MeetingMinutes)
         .where(MeetingMinutes.status == "generating")
         .values(
@@ -868,8 +1430,24 @@ async def recover_interrupted_minutes(db: AsyncSession) -> int:
             generation_id=None,
             generation_stage="FAILED",
             error_message="服务重启导致纪要生成中断，请点击重新生成",
-            updated_at=datetime.now(timezone.utc),
+            updated_at=now,
         )
     )
+    rev_result = await db.execute(
+        update(MinutesRevision)
+        .where(MinutesRevision.status == "running")
+        .values(
+            status="failed",
+            stage="FAILED",
+            error_message="服务重启导致局部修订中断，请重新发起",
+            updated_at=now,
+            resolved_at=now,
+        )
+        .returning(MinutesRevision.thread_id)
+    )
+    failed_thread_ids = list(rev_result.scalars().all())
     await db.commit()
-    return int(result.rowcount or 0)
+    target_cp = checkpointer or minutes_checkpointer_manager.get_checkpointer_if_ready()
+    if failed_thread_ids:
+        await delete_checkpointer_threads(target_cp, failed_thread_ids)
+    return int(gen_result.rowcount or 0) + len(failed_thread_ids)

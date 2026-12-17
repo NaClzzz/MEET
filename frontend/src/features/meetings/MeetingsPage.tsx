@@ -226,7 +226,7 @@ function MeetingsWorkbench() {
                 }
               >
                 <Trash2 className="h-3.5 w-3.5" />
-                删除
+                删除会议
               </Button>
             </div>
 

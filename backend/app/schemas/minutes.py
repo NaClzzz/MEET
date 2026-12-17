@@ -21,6 +21,34 @@ MinutesGenerationStage = Literal[
     "FAILED",
 ]
 
+# 纪要局部修订会话状态枚举字面量类型
+MinutesRevisionStatus = Literal[
+    "running",
+    "awaiting_confirmation",
+    "applied",
+    "rejected",
+    "failed",
+    "superseded",
+]
+
+# 纪要局部修订实时阶段与终态枚举字面量类型
+MinutesRevisionStage = Literal[
+    "PREPARING_REVISION",
+    "GENERATING_PATCH",
+    "DETERMINISTIC_CHECKING",
+    "BUILDING_PREVIEW",
+    "AWAITING_CONFIRMATION",
+    "APPLIED",
+    "REJECTED",
+    "FAILED",
+]
+
+# 纪要局部修订单项操作类型字面量
+MinutesPatchOpType = Literal["add", "update", "delete"]
+
+# 用户自然语言修订指令最大字符数上限
+MAX_REVISION_INSTRUCTION_LENGTH = 2000
+
 # 纪要双层自检终态结果枚举字面量类型
 MinutesQualityOutcome = Literal[
     "COMPLETED_PASSED",
@@ -149,6 +177,92 @@ SEMANTIC_CRITIC_JSON_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 
+# 纪要自然语言局部修订 Structured Outputs 严格 JSON Schema（按稳定 ID 寻址增/改/删）
+MINUTES_REVISION_PATCH_JSON_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "change_summary": {"type": "string"},
+        "summary_update": {"type": ["string", "null"]},
+        "key_decisions_ops": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "op": {"type": "string", "enum": ["add", "update", "delete"]},
+                    "target_id": {"type": ["string", "null"]},
+                    "text": {"type": ["string", "null"]},
+                    "citation_segment_ids": {
+                        "type": ["array", "null"],
+                        "items": {"type": "integer"},
+                    },
+                },
+                "required": ["op", "target_id", "text", "citation_segment_ids"],
+                "additionalProperties": False,
+            },
+        },
+        "sections_ops": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "op": {"type": "string", "enum": ["add", "update", "delete"]},
+                    "target_id": {"type": ["string", "null"]},
+                    "title": {"type": ["string", "null"]},
+                    "overview": {"type": ["string", "null"]},
+                    "detail": {"type": ["string", "null"]},
+                    "citation_segment_ids": {
+                        "type": ["array", "null"],
+                        "items": {"type": "integer"},
+                    },
+                },
+                "required": [
+                    "op",
+                    "target_id",
+                    "title",
+                    "overview",
+                    "detail",
+                    "citation_segment_ids",
+                ],
+                "additionalProperties": False,
+            },
+        },
+        "action_items_ops": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "op": {"type": "string", "enum": ["add", "update", "delete"]},
+                    "target_id": {"type": ["string", "null"]},
+                    "title": {"type": ["string", "null"]},
+                    "assignee": {"type": ["string", "null"]},
+                    "due_date": {"type": ["string", "null"]},
+                    "citation_segment_ids": {
+                        "type": ["array", "null"],
+                        "items": {"type": "integer"},
+                    },
+                },
+                "required": [
+                    "op",
+                    "target_id",
+                    "title",
+                    "assignee",
+                    "due_date",
+                    "citation_segment_ids",
+                ],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": [
+        "change_summary",
+        "summary_update",
+        "key_decisions_ops",
+        "sections_ops",
+        "action_items_ops",
+    ],
+    "additionalProperties": False,
+}
+
 
 def generate_decision_id() -> str:
     """生成关键结论稳定短标识"""
@@ -235,6 +349,47 @@ class SemanticReviewPayload(BaseModel):
 
     passed: bool
     issues: list[SemanticReviewIssue] = Field(default_factory=list)
+
+
+class KeyDecisionPatchOp(BaseModel):
+    """局部修订关键结论单条增/改/删操作模型"""
+
+    op: MinutesPatchOpType
+    target_id: str | None = None
+    text: str | None = None
+    citation_segment_ids: list[int] | None = None
+
+
+class SectionPatchOp(BaseModel):
+    """局部修订分块纪要单条增/改/删操作模型（update 时 null 字段保持原值）"""
+
+    op: MinutesPatchOpType
+    target_id: str | None = None
+    title: str | None = None
+    overview: str | None = None
+    detail: str | None = None
+    citation_segment_ids: list[int] | None = None
+
+
+class ActionItemPatchOp(BaseModel):
+    """局部修订待办事项单条增/改/删操作模型（add/update 完整提交 title/assignee/due_date）"""
+
+    op: MinutesPatchOpType
+    target_id: str | None = None
+    title: str | None = None
+    assignee: str | None = None
+    due_date: str | None = None
+    citation_segment_ids: list[int] | None = None
+
+
+class MinutesRevisionPatchPayload(BaseModel):
+    """LLM Structured Outputs 纪要局部修订领域 Patch 完整返回模型"""
+
+    change_summary: str = ""
+    summary_update: str | None = None
+    key_decisions_ops: list[KeyDecisionPatchOp] = Field(default_factory=list)
+    sections_ops: list[SectionPatchOp] = Field(default_factory=list)
+    action_items_ops: list[ActionItemPatchOp] = Field(default_factory=list)
 
 
 class CriticIssue(BaseModel):
@@ -463,11 +618,56 @@ class MinutesGenerateRequest(BaseModel):
 
 
 class MinutesUpdateRequest(BaseModel):
-    """草稿态编辑保存纪要的请求体"""
+    """草稿态编辑保存纪要的请求体（可选携带 base_updated_at 防止双标签页旧草稿静默覆盖）"""
 
     overview: MinutesOverviewUpdate
     sections: list[MinutesSectionUpdateItem] = Field(default_factory=list)
     action_items: list[MinutesActionItemUpdate] = Field(default_factory=list)
+    base_updated_at: datetime | None = None
+
+
+class MinutesRevisionCreateRequest(BaseModel):
+    """发起自然语言局部修订的请求体"""
+
+    instruction: str
+
+    @field_validator("instruction")
+    @classmethod
+    def validate_instruction(cls, value: str) -> str:
+        """校验修订指令非空且不超过最大长度上限"""
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("修订指令不能为空")
+        if len(cleaned) > MAX_REVISION_INSTRUCTION_LENGTH:
+            raise ValueError(f"修订指令不能超过 {MAX_REVISION_INSTRUCTION_LENGTH} 个字符")
+        return cleaned
+
+
+class MinutesRevisionPreviewPayload(BaseModel):
+    """局部修订合并并回填真值引用后的完整预览快照"""
+
+    overview: MinutesOverview
+    sections: list[MinutesSectionItem] = Field(default_factory=list)
+    action_items: list[MinutesActionItem] = Field(default_factory=list)
+
+
+class MinutesActiveRevisionResponse(BaseModel):
+    """随纪要详情透出的当前活跃（或最近未清除失败）局部修订会话 DTO"""
+
+    revision_id: str
+    thread_id: str
+    status: MinutesRevisionStatus
+    stage: MinutesRevisionStage
+    instruction: str
+    change_summary: str | None = None
+    patch: MinutesRevisionPatchPayload | None = None
+    preview: MinutesRevisionPreviewPayload | None = None
+    validation_warnings: list[str] = Field(default_factory=list)
+    retry_count: int = 0
+    error_message: str | None = None
+    created_at: datetime
+    updated_at: datetime
+    resolved_at: datetime | None = None
 
 
 class MeetingMinutesResponse(BaseModel):
@@ -482,6 +682,7 @@ class MeetingMinutesResponse(BaseModel):
     sections: list[MinutesSectionItem]
     action_items: list[MinutesActionItem]
     quality_report: MinutesQualityReport | None = None
+    active_revision: MinutesActiveRevisionResponse | None = None
     error_message: str | None = None
     archived_at: datetime | None = None
     created_at: datetime

@@ -9,7 +9,39 @@ from alembic import context
 
 from app.core.config import settings
 from app.core.database import Base
-from app.models import Material, MaterialSegment, Meeting, TranscriptionTask, User  # noqa: F401
+from app.models import (  # noqa: F401
+    ActionItem,
+    KnowledgeChunk,
+    Material,
+    MaterialSegment,
+    Meeting,
+    MeetingMinutes,
+    MinutesRevision,
+    TranscriptionTask,
+    User,
+)
+
+# LangGraph Postgres Checkpointer 自主建表与管理的外部表集合（禁止 Alembic autogenerate 误删）
+_EXTERNALLY_MANAGED_TABLES = frozenset(
+    {
+        "checkpoint_migrations",
+        "checkpoints",
+        "checkpoint_blobs",
+        "checkpoint_writes",
+    }
+)
+
+
+def include_name(
+    name: str | None,
+    type_: str,
+    parent_names: dict[str, str | None],
+) -> bool:
+    """排除 LangGraph 自主管理的检查点表，防止 Alembic autogenerate 生成误删迁移"""
+    _ = parent_names
+    if type_ == "table" and name in _EXTERNALLY_MANAGED_TABLES:
+        return False
+    return True
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
@@ -49,6 +81,7 @@ def run_migrations_offline() -> None:
     context.configure(
         url=url,
         target_metadata=target_metadata,
+        include_name=include_name,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
     )
@@ -58,7 +91,12 @@ def run_migrations_offline() -> None:
 
 
 def do_run_migrations(connection: Connection) -> None:
-    context.configure(connection=connection, target_metadata=target_metadata)
+    """在在线连接上执行 Alembic 迁移并排除外部管理的表"""
+    context.configure(
+        connection=connection,
+        target_metadata=target_metadata,
+        include_name=include_name,
+    )
 
     with context.begin_transaction():
         context.run_migrations()

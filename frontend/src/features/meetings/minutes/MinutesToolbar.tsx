@@ -6,7 +6,9 @@ import {
   FileText,
   Pencil,
   RefreshCw,
+  Save,
   Trash2,
+  X,
 } from 'lucide-react'
 import { useState } from 'react'
 import { Badge } from '@/components/ui/badge'
@@ -43,10 +45,16 @@ interface MinutesToolbarProps {
   minutes: MeetingMinutesDetail
   materials: MaterialItem[]
   isEditing: boolean
+  editorFormId?: string
+  remoteEditBlocked?: boolean
+  isSaving?: boolean
   isArchiving: boolean
   isUnarchiving: boolean
   isDeleting: boolean
+  isRevisionRunning: boolean
+  hasActiveRevision: boolean
   onEnterEdit: () => void
+  onCancelEdit: () => void
   onArchive: () => Promise<void>
   onUnarchive: () => Promise<void>
   onOpenRegenerate: () => void
@@ -84,10 +92,16 @@ export function MinutesToolbar({
   minutes,
   materials,
   isEditing,
+  editorFormId,
+  remoteEditBlocked = false,
+  isSaving = false,
   isArchiving,
   isUnarchiving,
   isDeleting,
+  isRevisionRunning,
+  hasActiveRevision,
   onEnterEdit,
+  onCancelEdit,
   onArchive,
   onUnarchive,
   onOpenRegenerate,
@@ -221,22 +235,50 @@ export function MinutesToolbar({
           )}
         </div>
 
-        {!isEditing && (
+        {isEditing ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={isSaving}
+              onClick={onCancelEdit}
+            >
+              <X className="h-3.5 w-3.5" />
+              取消
+            </Button>
+            <Button
+              type="submit"
+              form={editorFormId}
+              size="sm"
+              disabled={isSaving || remoteEditBlocked}
+            >
+              <Save className="h-3.5 w-3.5" />
+              {isSaving ? '保存中...' : '保存'}
+            </Button>
+          </div>
+        ) : (
           <div className="flex flex-wrap items-center gap-2">
             {minutes.status === 'draft' && (
               <>
-                <Button type="button" variant="outline" size="sm" onClick={onEnterEdit}>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={hasActiveRevision}
+                  onClick={onEnterEdit}
+                >
                   <Pencil className="h-3.5 w-3.5" />
                   编辑
                 </Button>
                 <Button
                   type="button"
                   size="sm"
-                  disabled={isArchiving}
+                  disabled={isArchiving || hasActiveRevision}
                   onClick={() => void onArchive()}
                 >
                   <Archive className="h-3.5 w-3.5" />
-                  {isArchiving ? '归档中...' : '一键归档'}
+                  {isArchiving ? '归档中...' : '归档'}
                 </Button>
               </>
             )}
@@ -256,7 +298,13 @@ export function MinutesToolbar({
 
             {minutes.status !== 'generating' && (
               <>
-                <Button type="button" variant="outline" size="sm" onClick={onOpenRegenerate}>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={isRevisionRunning}
+                  onClick={onOpenRegenerate}
+                >
                   <RefreshCw className="h-3.5 w-3.5" />
                   重新生成
                 </Button>
@@ -264,11 +312,12 @@ export function MinutesToolbar({
                   type="button"
                   variant="ghost"
                   size="sm"
+                  disabled={isRevisionRunning}
                   className="text-destructive hover:text-destructive"
                   onClick={() => setDeleteOpen(true)}
                 >
                   <Trash2 className="h-3.5 w-3.5" />
-                  删除
+                  删除纪要
                 </Button>
               </>
             )}

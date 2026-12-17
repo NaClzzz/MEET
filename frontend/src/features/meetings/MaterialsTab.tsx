@@ -269,7 +269,7 @@ export function MaterialsTab({ meetingId, onOpenTranscriptions }: MaterialsTabPr
                           onClick={() => setDeleteTarget(item)}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
-                          删除
+                          删除资料
                         </Button>
                       </div>
                     </td>

@@ -6,6 +6,7 @@ import type {
   MaterialItem,
   MeetingMinutesDetail,
   MinutesGenerateInput,
+  MinutesRevisionCreateInput,
   MinutesUpdateInput,
 } from '@/types/meeting'
 
@@ -64,7 +65,37 @@ export function deleteMeetingMinutes(meetingId: number): Promise<void> {
   return http.delete(`meetings/${meetingId}/minutes`).then(() => undefined)
 }
 
-/** 会议纪要 Query Hook（generating 状态下每 2 秒自动轮询，遇终止性 4xx 停止轮询） */
+/** 发起单轮自然语言局部修订（202 异步受理） */
+export function createMinutesRevision(
+  meetingId: number,
+  payload: MinutesRevisionCreateInput,
+): Promise<MeetingMinutesDetail> {
+  return http
+    .post(`meetings/${meetingId}/minutes/revisions`, { json: payload })
+    .json<MeetingMinutesDetail>()
+}
+
+/** 整批确认应用待确认的局部修订提案 */
+export function acceptMinutesRevision(
+  meetingId: number,
+  revisionId: string,
+): Promise<MeetingMinutesDetail> {
+  return http
+    .post(`meetings/${meetingId}/minutes/revisions/${revisionId}/accept`)
+    .json<MeetingMinutesDetail>()
+}
+
+/** 放弃待确认的局部修订提案并保留原草稿 */
+export function rejectMinutesRevision(
+  meetingId: number,
+  revisionId: string,
+): Promise<MeetingMinutesDetail> {
+  return http
+    .post(`meetings/${meetingId}/minutes/revisions/${revisionId}/reject`)
+    .json<MeetingMinutesDetail>()
+}
+
+/** 会议纪要 Query Hook（生成中或局部修订运行中每 2 秒自动轮询，遇终止性 4xx 停止轮询） */
 export function useMinutesQuery(meetingId: number | null) {
   return useQuery({
     queryKey: ['minutes', meetingId],
@@ -75,7 +106,9 @@ export function useMinutesQuery(meetingId: number | null) {
         return false
       }
       const current = query.state.data
-      return current?.status === 'generating' ? 2000 : false
+      const isGenerating = current?.status === 'generating'
+      const isRevising = current?.active_revision?.status === 'running'
+      return isGenerating || isRevising ? 2000 : false
     },
   })
 }
@@ -203,6 +236,72 @@ export function useDeleteMinutesMutation(meetingId: number) {
         void queryClient.invalidateQueries({ queryKey: ['minutes', meetingId] })
         void queryClient.invalidateQueries({ queryKey: ['action-items'] })
         void queryClient.invalidateQueries({ queryKey: ['chat-meetings'] })
+      }
+    },
+  })
+}
+
+/** 发起自然语言局部修订 Mutation Hook */
+export function useCreateMinutesRevisionMutation(meetingId: number) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (payload: MinutesRevisionCreateInput) => createMinutesRevision(meetingId, payload),
+    onMutate: async () => {
+      await queryClient.cancelQueries({ queryKey: ['minutes', meetingId] })
+      return { epoch: getCurrentSessionEpoch() }
+    },
+    onSuccess: (updated, _payload, context) => {
+      if (context && !isCurrentSessionEpoch(context.epoch)) return
+      queryClient.setQueryData(['minutes', meetingId], updated)
+    },
+    onError: (error, _payload, context) => {
+      if (context && !isCurrentSessionEpoch(context.epoch)) return
+      if (isApiConflictError(error) || (error instanceof ApiError && error.status === 404)) {
+        void queryClient.invalidateQueries({ queryKey: ['minutes', meetingId] })
+      }
+    },
+  })
+}
+
+/** 应用待确认局部修订提案 Mutation Hook */
+export function useAcceptMinutesRevisionMutation(meetingId: number) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (revisionId: string) => acceptMinutesRevision(meetingId, revisionId),
+    onMutate: async () => {
+      await queryClient.cancelQueries({ queryKey: ['minutes', meetingId] })
+      return { epoch: getCurrentSessionEpoch() }
+    },
+    onSuccess: (updated, _revisionId, context) => {
+      if (context && !isCurrentSessionEpoch(context.epoch)) return
+      queryClient.setQueryData(['minutes', meetingId], updated)
+    },
+    onError: (error, _revisionId, context) => {
+      if (context && !isCurrentSessionEpoch(context.epoch)) return
+      if (isApiConflictError(error) || (error instanceof ApiError && error.status === 404)) {
+        void queryClient.invalidateQueries({ queryKey: ['minutes', meetingId] })
+      }
+    },
+  })
+}
+
+/** 放弃待确认局部修订提案 Mutation Hook */
+export function useRejectMinutesRevisionMutation(meetingId: number) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (revisionId: string) => rejectMinutesRevision(meetingId, revisionId),
+    onMutate: async () => {
+      await queryClient.cancelQueries({ queryKey: ['minutes', meetingId] })
+      return { epoch: getCurrentSessionEpoch() }
+    },
+    onSuccess: (updated, _revisionId, context) => {
+      if (context && !isCurrentSessionEpoch(context.epoch)) return
+      queryClient.setQueryData(['minutes', meetingId], updated)
+    },
+    onError: (error, _revisionId, context) => {
+      if (context && !isCurrentSessionEpoch(context.epoch)) return
+      if (isApiConflictError(error) || (error instanceof ApiError && error.status === 404)) {
+        void queryClient.invalidateQueries({ queryKey: ['minutes', meetingId] })
       }
     },
   })

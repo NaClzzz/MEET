@@ -1,11 +1,15 @@
 from datetime import datetime, timezone
+from typing import Any
 
 from fastapi import HTTPException, status
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.checkpointer import delete_checkpointer_threads
 from app.models.material import Material
 from app.models.meeting import Meeting
+from app.models.minutes_revision import MinutesRevision
 from app.providers.storage import StorageProvider
 from app.schemas.meeting import (
     MeetingCreate,
@@ -149,13 +153,21 @@ async def delete_meeting(
     storage: StorageProvider,
     meeting_id: int,
     user_id: int,
+    checkpointer: BaseCheckpointSaver[Any] | None = None,
 ) -> None:
-    """加会议行锁删除当前用户的会议，级联删除资料记录并在提交后尽力清理底层文件"""
+    """加会议行锁删除当前用户的会议，级联删除资料与纪要并在提交后尽力清理底层文件与检查点"""
     meeting = await get_owned_meeting(db, meeting_id, user_id, for_update=True)
     storage_keys = list(
         (
             await db.scalars(
                 select(Material.storage_key).where(Material.meeting_id == meeting.id),
+            )
+        ).all(),
+    )
+    revision_thread_ids = list(
+        (
+            await db.scalars(
+                select(MinutesRevision.thread_id).where(MinutesRevision.meeting_id == meeting.id),
             )
         ).all(),
     )
@@ -165,3 +177,4 @@ async def delete_meeting(
 
     for key in storage_keys:
         storage.delete(key)
+    await delete_checkpointer_threads(checkpointer, revision_thread_ids)

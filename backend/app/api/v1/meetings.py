@@ -1,6 +1,10 @@
+from typing import Any
+
 from fastapi import APIRouter, Depends, Query, Response, status
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.checkpointer import get_optional_minutes_checkpointer
 from app.core.database import get_db
 from app.core.security import get_current_user
 from app.models.user import User
@@ -58,7 +62,14 @@ async def delete_meeting(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
     storage: StorageProvider = Depends(get_storage_provider),
+    checkpointer: BaseCheckpointSaver[Any] | None = Depends(get_optional_minutes_checkpointer),
 ) -> Response:
-    """删除指定会议及其关联资料（仅本人可删）"""
-    await meeting_service.delete_meeting(db, storage, meeting_id, current_user.id)
+    """删除指定会议及其关联资料与检查点（仅本人可删）"""
+    await meeting_service.delete_meeting(
+        db,
+        storage,
+        meeting_id,
+        current_user.id,
+        checkpointer=checkpointer,
+    )
     return Response(status_code=status.HTTP_204_NO_CONTENT)

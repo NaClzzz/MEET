@@ -1,5 +1,5 @@
 import { zodResolver } from '@hookform/resolvers/zod'
-import { Archive, Plus, Save, Trash2, X } from 'lucide-react'
+import { Plus, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { useFieldArray, useForm, useWatch } from 'react-hook-form'
 import { z } from 'zod'
@@ -59,13 +59,11 @@ type MinutesEditorFormValues = z.infer<typeof minutesEditorSchema>
 
 /** 纪要草稿编辑视图属性 */
 interface MinutesEditorViewProps {
+  formId: string
   minutes: MeetingMinutesDetail
   isSaving: boolean
-  isArchiving: boolean
   remoteEditBlocked?: boolean
-  onCancel: () => void
   onSaveDraft: (payload: MinutesUpdateInput) => Promise<void>
-  onSaveAndArchive: (payload: MinutesUpdateInput) => Promise<void>
 }
 
 /** 生成浏览器端临时待办条目稳定标识 */
@@ -76,8 +74,11 @@ function createClientActionId(): string {
   return `act_${Date.now().toString(36)}`
 }
 
-/** 将表单值转换为后端更新请求体（自动过滤空白核心结论行并保留未删除的引用） */
-function toMinutesUpdatePayload(values: MinutesEditorFormValues): MinutesUpdateInput {
+/** 将表单值转换为后端更新请求体（自动过滤空白核心结论行、保留未删除引用并携带编辑基线时间） */
+function toMinutesUpdatePayload(
+  values: MinutesEditorFormValues,
+  baseUpdatedAt: string,
+): MinutesUpdateInput {
   return {
     overview: {
       summary: values.summary.trim(),
@@ -103,20 +104,20 @@ function toMinutesUpdatePayload(values: MinutesEditorFormValues): MinutesUpdateI
       due_date: item.due_date.trim() || null,
       citations: item.citations,
     })),
+    base_updated_at: baseUpdatedAt,
   }
 }
 
 /** 会议纪要草稿编辑表单（支持保留既有引用与点击移除，仅待办支持增删行） */
 export function MinutesEditorView({
+  formId,
   minutes,
   isSaving,
-  isArchiving,
   remoteEditBlocked = false,
-  onCancel,
   onSaveDraft,
-  onSaveAndArchive,
 }: MinutesEditorViewProps) {
-  const [submitMode, setSubmitMode] = useState<'save' | 'archive'>('save')
+  // 进入编辑态时固定锁定初始 updated_at，不随后续后台刷新替换，防止旧表单静默覆盖新草稿
+  const [baseUpdatedAt] = useState(() => minutes.updated_at)
 
   const {
     control,
@@ -173,8 +174,6 @@ export function MinutesEditorView({
   const watchedSections = useWatch({ control, name: 'sections' })
   const watchedActions = useWatch({ control, name: 'action_items' })
 
-  const isBusy = isSaving || isArchiving
-
   /** 移除指定关键结论下的单条原文引用 */
   const handleRemoveDecisionCitation = (index: number, segmentId: number) => {
     const current: MinutesCitation[] = watchedDecisions?.[index]?.citations ?? []
@@ -205,52 +204,21 @@ export function MinutesEditorView({
     )
   }
 
-  /** 按当前点击动作提交保存草稿或保存并归档 */
+  /** 提交保存草稿内容 */
   const onSubmit = async (values: MinutesEditorFormValues) => {
-    const payload = toMinutesUpdatePayload(values)
-    if (submitMode === 'archive') {
-      await onSaveAndArchive(payload)
-      return
-    }
-    await onSaveDraft(payload)
+    await onSaveDraft(toMinutesUpdatePayload(values, baseUpdatedAt))
   }
 
   return (
-    <form onSubmit={handleSubmit(onSubmit)} className="flex flex-col gap-7">
+    <form id={formId} onSubmit={handleSubmit(onSubmit)} className="flex flex-col gap-7">
       {remoteEditBlocked && (
         <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-800">
           服务端纪要状态已变更为只读或生成中，当前本地草稿已保留供复制或核对，确认放弃后点击「取消」即可退出编辑。
         </div>
       )}
 
-      <div className="flex flex-wrap items-center justify-end gap-2">
-        <Button type="button" variant="outline" size="sm" disabled={isBusy} onClick={onCancel}>
-          <X className="h-3.5 w-3.5" />
-          取消
-        </Button>
-        <Button
-          type="submit"
-          variant="outline"
-          size="sm"
-          disabled={isBusy || remoteEditBlocked}
-          onClick={() => setSubmitMode('save')}
-        >
-          <Save className="h-3.5 w-3.5" />
-          {isSaving && submitMode === 'save' ? '保存中...' : '保存草稿'}
-        </Button>
-        <Button
-          type="submit"
-          size="sm"
-          disabled={isBusy || remoteEditBlocked}
-          onClick={() => setSubmitMode('archive')}
-        >
-          <Archive className="h-3.5 w-3.5" />
-          {isBusy && submitMode === 'archive' ? '归档中...' : '保存并归档'}
-        </Button>
-      </div>
-
-      {/* 保存与归档期间锁定全部表单输入与增删操作，防止请求在途新输入被静默丢弃 */}
-      <fieldset disabled={isBusy} className="flex flex-col gap-7">
+      {/* 保存期间锁定全部表单输入与增删操作，防止请求在途新输入被静默丢弃 */}
+      <fieldset disabled={isSaving} className="flex flex-col gap-7">
         {/* 1. 纪要总览编辑（仅条目内编辑，保留并支持移除引用） */}
         <section className="flex flex-col gap-4">
           <h2 className="text-base font-semibold tracking-tight">纪要总览</h2>

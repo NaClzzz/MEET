@@ -137,6 +137,26 @@ export type MinutesQualityOutcome =
   | 'COMPLETED_AFTER_RETRY'
   | 'COMPLETED_WITH_WARNINGS'
 
+/** 纪要局部修订会话状态枚举 */
+export type MinutesRevisionStatus =
+  | 'running'
+  | 'awaiting_confirmation'
+  | 'applied'
+  | 'rejected'
+  | 'failed'
+  | 'superseded'
+
+/** 纪要局部修订实时阶段与终态枚举 */
+export type MinutesRevisionStage =
+  | 'PREPARING_REVISION'
+  | 'GENERATING_PATCH'
+  | 'DETERMINISTIC_CHECKING'
+  | 'BUILDING_PREVIEW'
+  | 'AWAITING_CONFIRMATION'
+  | 'APPLIED'
+  | 'REJECTED'
+  | 'FAILED'
+
 /** 纪要原文引用快照数据结构 */
 export interface MinutesCitation {
   segment_id: number
@@ -216,6 +236,30 @@ export interface MinutesActionItem {
   citations: MinutesCitation[]
 }
 
+/** 局部修订合并后的完整预览快照数据结构 */
+export interface MinutesRevisionPreview {
+  overview: MinutesOverview
+  sections: MinutesSectionItem[]
+  action_items: MinutesActionItem[]
+}
+
+/** 随纪要详情透出的当前活跃（或同基线最近失败）局部修订会话数据结构 */
+export interface MinutesActiveRevision {
+  revision_id: string
+  thread_id: string
+  status: MinutesRevisionStatus
+  stage: MinutesRevisionStage
+  instruction: string
+  change_summary: string | null
+  preview: MinutesRevisionPreview | null
+  validation_warnings: string[]
+  retry_count: number
+  error_message: string | null
+  created_at: string
+  updated_at: string
+  resolved_at: string | null
+}
+
 /** 会议纪要详情响应数据结构 */
 export interface MeetingMinutesDetail {
   id: number
@@ -227,10 +271,16 @@ export interface MeetingMinutesDetail {
   sections: MinutesSectionItem[]
   action_items: MinutesActionItem[]
   quality_report: MinutesQualityReport | null
+  active_revision: MinutesActiveRevision | null
   error_message: string | null
   archived_at: string | null
   created_at: string
   updated_at: string
+}
+
+/** 发起自然语言局部修订请求体 */
+export interface MinutesRevisionCreateInput {
+  instruction: string
 }
 
 /** 发起初次或重新生成纪要请求体 */
@@ -262,4 +312,5 @@ export interface MinutesUpdateInput {
     due_date: string | null
     citations?: MinutesCitation[]
   }>
+  base_updated_at?: string
 }

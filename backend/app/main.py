@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.api.v1.router import api_router
+from app.core.checkpointer import minutes_checkpointer_manager
 from app.core.config import settings
 from app.core.database import async_session_factory, engine, get_db
 from app.core.errors import register_exception_handlers
@@ -20,14 +21,18 @@ from app.services.transcription_service import recover_interrupted_tasks
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    """单应用 Worker 生命周期管理：冷启动初始化存储、幂等演示账号与中断任务恢复，关闭时释放连接池"""
+    """单应用 Worker 生命周期管理：冷启动初始化存储、Checkpointer、演示账号与中断任务恢复，关闭时释放资源"""
     Path(settings.storage_local_dir).mkdir(parents=True, exist_ok=True)
-    async with async_session_factory() as session:
-        await seed_demo_users(session)
-        await recover_interrupted_tasks(session)
-        await recover_interrupted_minutes(session)
-    yield
-    await engine.dispose()
+    await minutes_checkpointer_manager.startup()
+    try:
+        async with async_session_factory() as session:
+            await seed_demo_users(session)
+            await recover_interrupted_tasks(session)
+            await recover_interrupted_minutes(session)
+        yield
+    finally:
+        await minutes_checkpointer_manager.shutdown()
+        await engine.dispose()
 
 
 fastapi_app = FastAPI(title=settings.app_name, lifespan=lifespan)

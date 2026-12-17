@@ -3,10 +3,14 @@ import { formatDurationMs } from '@/features/meetings/utils'
 import { cn } from '@/lib/utils'
 import type { MinutesCitation } from '@/types/meeting'
 
+/** 原文引用角标语义风格 */
+export type CitationChipTone = 'default' | 'added' | 'removed'
+
 /** 原文引用角标组属性 */
 interface MinutesCitationChipsProps {
   citations: MinutesCitation[]
   activeSegmentId?: number | null
+  tone?: CitationChipTone
   onSelect?: (citation: MinutesCitation) => void
   onRemove?: (segmentId: number) => void
   className?: string
@@ -25,10 +29,11 @@ function formatCitationLabel(citation: MinutesCitation): string {
   return baseName.length > 14 ? `${baseName.slice(0, 14)}…` : baseName
 }
 
-/** 纪要原文引用角标组件（阅读态支持点击定位右侧原文，编辑态支持点击移除） */
+/** 纪要原文引用角标组件（阅读态与 Diff 态支持点击定位右侧原文，编辑态支持点击移除） */
 export function MinutesCitationChips({
   citations,
   activeSegmentId = null,
+  tone = 'default',
   onSelect,
   onRemove,
   className,
@@ -67,6 +72,14 @@ export function MinutesCitationChips({
           )
         }
 
+        const toneClass = isActive
+          ? 'border-primary bg-primary/10 text-primary'
+          : tone === 'added'
+            ? 'border-emerald-500/45 bg-emerald-500/10 text-emerald-700 hover:border-emerald-500 dark:text-emerald-400'
+            : tone === 'removed'
+              ? 'border-destructive/40 bg-destructive/10 text-destructive line-through opacity-85 hover:border-destructive'
+              : 'border-border/80 bg-muted/40 text-muted-foreground hover:border-primary/50 hover:bg-accent hover:text-foreground'
+
         return (
           <button
             key={citation.segment_id}
@@ -75,9 +88,7 @@ export function MinutesCitationChips({
             onClick={() => onSelect?.(citation)}
             className={cn(
               'inline-flex h-5 cursor-pointer items-center gap-1 rounded border px-1.5 text-[10px] leading-none font-medium transition-colors',
-              isActive
-                ? 'border-primary bg-primary/10 text-primary'
-                : 'border-border/80 bg-muted/40 text-muted-foreground hover:border-primary/50 hover:bg-accent hover:text-foreground',
+              toneClass,
             )}
           >
             {citation.source_type === 'transcript' ? (

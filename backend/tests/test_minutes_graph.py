@@ -19,6 +19,7 @@ from app.schemas.minutes import (
     GeneratedMinutesSection,
     MinutesCitation,
     MinutesGenerationStage,
+    MinutesRevisionPatchPayload,
     MinutesUpdateRequest,
     SemanticReviewIssue,
     SemanticReviewPayload,
@@ -152,6 +153,15 @@ class _ScriptedLLMProvider(LLMProvider):
             return SemanticReviewPayload(passed=True, issues=[])
         idx = min(len(self.review_prompts) - 1, len(self._review_outputs) - 1)
         return self._review_outputs[idx]
+
+    async def generate_minutes_revision_patch(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+    ) -> MinutesRevisionPatchPayload:
+        """占位局部修订接口"""
+        _ = (system_prompt, user_prompt)
+        return MinutesRevisionPatchPayload(change_summary="测试占位")
 
     async def stream_chat_completion(
         self,

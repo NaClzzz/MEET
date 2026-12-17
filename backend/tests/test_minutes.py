@@ -17,7 +17,11 @@ from app.providers.asr import MockASRProvider, get_asr_provider
 from app.providers.embedding import MockEmbeddingProvider, get_embedding_provider
 from app.providers.llm import LLMError, LLMProvider, MockLLMProvider, get_llm_provider
 from app.providers.storage import LocalStorageProvider, get_storage_provider
-from app.schemas.minutes import GeneratedMinutesPayload, SemanticReviewPayload
+from app.schemas.minutes import (
+    GeneratedMinutesPayload,
+    MinutesRevisionPatchPayload,
+    SemanticReviewPayload,
+)
 from app.services.minutes_service import recover_interrupted_minutes
 
 
@@ -39,6 +43,15 @@ class _FailingLLMProvider(LLMProvider):
         user_prompt: str,
     ) -> SemanticReviewPayload:
         """语义审阅接口同样抛出模拟超时异常"""
+        _ = (system_prompt, user_prompt)
+        raise LLMError("模拟百炼 LLM 调用超时")
+
+    async def generate_minutes_revision_patch(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+    ) -> MinutesRevisionPatchPayload:
+        """局部修订接口同样抛出模拟超时异常"""
         _ = (system_prompt, user_prompt)
         raise LLMError("模拟百炼 LLM 调用超时")
 

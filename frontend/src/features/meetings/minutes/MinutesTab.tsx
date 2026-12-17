@@ -1,5 +1,5 @@
 import { AlertCircle, Loader2, RefreshCw, Sparkles } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { QueryErrorState } from '@/components/QueryErrorState'
 import { Button } from '@/components/ui/button'
@@ -7,18 +7,23 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Separator } from '@/components/ui/separator'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useMaterialsQuery } from '@/features/meetings/api'
+import { MinutesDiffView } from '@/features/meetings/minutes/MinutesDiffView'
 import { MinutesEditorView } from '@/features/meetings/minutes/MinutesEditorView'
 import { MinutesGenerateDialog } from '@/features/meetings/minutes/MinutesGenerateDialog'
 import { MinutesMaterialSelector } from '@/features/meetings/minutes/MinutesMaterialSelector'
 import { MinutesReadView } from '@/features/meetings/minutes/MinutesReadView'
+import { MinutesRevisionPanel } from '@/features/meetings/minutes/MinutesRevisionPanel'
 import { MinutesSourcePanel } from '@/features/meetings/minutes/MinutesSourcePanel'
 import { MinutesToolbar } from '@/features/meetings/minutes/MinutesToolbar'
 import {
   getReadyMaterials,
+  useAcceptMinutesRevisionMutation,
   useArchiveMinutesMutation,
+  useCreateMinutesRevisionMutation,
   useDeleteMinutesMutation,
   useGenerateMinutesMutation,
   useMinutesQuery,
+  useRejectMinutesRevisionMutation,
   useUnarchiveMinutesMutation,
   useUpdateMinutesMutation,
 } from '@/features/meetings/minutes/api'
@@ -37,7 +42,7 @@ interface CitationSelection {
   nonce: number
 }
 
-/** 检查指定片段 ID 是否仍存在于当前纪要的任意引用中 */
+/** 检查指定片段 ID 是否仍存在于当前纪要或其待确认预览的任意引用中 */
 function hasCitationSegment(minutes: MeetingMinutesDetail, segmentId: number): boolean {
   const inDecisions = minutes.overview.key_decisions.some((d) =>
     d.citations.some((c) => c.segment_id === segmentId),
@@ -47,7 +52,20 @@ function hasCitationSegment(minutes: MeetingMinutesDetail, segmentId: number): b
     s.citations.some((c) => c.segment_id === segmentId),
   )
   if (inSections) return true
-  return minutes.action_items.some((a) => a.citations.some((c) => c.segment_id === segmentId))
+  if (minutes.action_items.some((a) => a.citations.some((c) => c.segment_id === segmentId))) {
+    return true
+  }
+  const preview = minutes.active_revision?.preview
+  if (!preview) return false
+  if (
+    preview.overview.key_decisions.some((d) => d.citations.some((c) => c.segment_id === segmentId))
+  ) {
+    return true
+  }
+  if (preview.sections.some((s) => s.citations.some((c) => c.segment_id === segmentId))) {
+    return true
+  }
+  return preview.action_items.some((a) => a.citations.some((c) => c.segment_id === segmentId))
 }
 
 /** 会议纪要 Tab 属性 */
@@ -122,11 +140,16 @@ export function MinutesTab({ meetingId, onOpenMaterials, onOpenTranscriptions }:
   const archiveMutation = useArchiveMinutesMutation(meetingId)
   const unarchiveMutation = useUnarchiveMinutesMutation(meetingId)
   const deleteMutation = useDeleteMinutesMutation(meetingId)
+  const createRevisionMutation = useCreateMinutesRevisionMutation(meetingId)
+  const acceptRevisionMutation = useAcceptMinutesRevisionMutation(meetingId)
+  const rejectRevisionMutation = useRejectMinutesRevisionMutation(meetingId)
 
   const [isEditing, setIsEditing] = useState(false)
   const [regenerateOpen, setRegenerateOpen] = useState(false)
   const [customSelection, setCustomSelection] = useState<number[] | null>(null)
   const [citationSelection, setCitationSelection] = useState<CitationSelection | null>(null)
+  const [revisionInstruction, setRevisionInstruction] = useState('')
+  const restoredFailedRevisionIdRef = useRef<string | null>(null)
 
   const activeCitation = citationSelection?.citation ?? null
   const citationNonce = citationSelection?.nonce ?? 0
@@ -150,6 +173,18 @@ export function MinutesTab({ meetingId, onOpenMaterials, onOpenTranscriptions }:
   }, [readyMaterials, customSelection])
 
   const minutes = minutesQuery.data ?? null
+  const activeRevision = minutes?.active_revision ?? null
+
+  // 修订异步失败后若输入框为空，自动回填一次原指令方便微调重发
+  useEffect(() => {
+    if (
+      activeRevision?.status === 'failed' &&
+      restoredFailedRevisionIdRef.current !== activeRevision.revision_id
+    ) {
+      restoredFailedRevisionIdRef.current = activeRevision.revision_id
+      setRevisionInstruction((prev) => (prev.trim() ? prev : activeRevision.instruction))
+    }
+  }, [activeRevision])
 
   /** 触发初次生成或覆盖重新生成 */
   const handleGenerate = async (materialIds: number[]) => {
@@ -159,6 +194,7 @@ export function MinutesTab({ meetingId, onOpenMaterials, onOpenTranscriptions }:
       if (isCurrentSessionEpoch(epoch)) {
         setIsEditing(false)
         setCitationSelection(null)
+        setRevisionInstruction('')
       }
     } catch (error) {
       if (!isCurrentSessionEpoch(epoch)) return
@@ -179,26 +215,7 @@ export function MinutesTab({ meetingId, onOpenMaterials, onOpenTranscriptions }:
       }
     } catch (error) {
       if (!isCurrentSessionEpoch(epoch)) return
-      toast.error(toApiError(error, '保存草稿失败，请检查输入后重试').message)
-    }
-  }
-
-  /** 先保存草稿再同步一键归档（任一步骤失败均保留编辑态草稿） */
-  const handleSaveAndArchive = async (payload: MinutesUpdateInput) => {
-    const epoch = getCurrentSessionEpoch()
-    try {
-      const updated = await updateMutation.mutateAsync(payload)
-      if (!isCurrentSessionEpoch(epoch)) return
-      setCitationSelection((prev) =>
-        prev && hasCitationSegment(updated, prev.citation.segment_id) ? prev : null,
-      )
-      await archiveMutation.mutateAsync()
-      if (isCurrentSessionEpoch(epoch)) {
-        setIsEditing(false)
-      }
-    } catch (error) {
-      if (!isCurrentSessionEpoch(epoch)) return
-      toast.error(toApiError(error, '保存并归档失败，请稍后重试').message)
+      toast.error(toApiError(error, '保存失败，请检查输入后重试').message)
     }
   }
 
@@ -232,10 +249,60 @@ export function MinutesTab({ meetingId, onOpenMaterials, onOpenTranscriptions }:
       if (isCurrentSessionEpoch(epoch)) {
         setIsEditing(false)
         setCitationSelection(null)
+        setRevisionInstruction('')
       }
     } catch (error) {
       if (!isCurrentSessionEpoch(epoch)) return
       toast.error(toApiError(error, '删除纪要失败，请稍后重试').message)
+    }
+  }
+
+  /** 发起单轮自然语言局部修订 */
+  const handleCreateRevision = async (instruction: string) => {
+    const epoch = getCurrentSessionEpoch()
+    try {
+      await createRevisionMutation.mutateAsync({ instruction })
+      if (isCurrentSessionEpoch(epoch)) {
+        setRevisionInstruction('')
+      }
+    } catch (error) {
+      if (!isCurrentSessionEpoch(epoch)) return
+      toast.error(toApiError(error, '发起局部修订失败，请稍后重试').message)
+    }
+  }
+
+  /** 整批确认应用待确认局部修订提案 */
+  const handleAcceptRevision = async (revisionId: string) => {
+    const epoch = getCurrentSessionEpoch()
+    try {
+      const updated = await acceptRevisionMutation.mutateAsync(revisionId)
+      if (isCurrentSessionEpoch(epoch)) {
+        setCitationSelection((prev) =>
+          prev && hasCitationSegment(updated, prev.citation.segment_id) ? prev : null,
+        )
+        setRevisionInstruction('')
+        toast.success('已应用局部修订变更')
+      }
+    } catch (error) {
+      if (!isCurrentSessionEpoch(epoch)) return
+      toast.error(toApiError(error, '应用局部修订失败，请稍后重试').message)
+    }
+  }
+
+  /** 放弃待确认局部修订提案，并保留原指令到输入框方便微调重发 */
+  const handleRejectRevision = async (revisionId: string, originalInstruction: string) => {
+    const epoch = getCurrentSessionEpoch()
+    try {
+      const updated = await rejectRevisionMutation.mutateAsync(revisionId)
+      if (isCurrentSessionEpoch(epoch)) {
+        setCitationSelection((prev) =>
+          prev && hasCitationSegment(updated, prev.citation.segment_id) ? prev : null,
+        )
+        setRevisionInstruction(originalInstruction)
+      }
+    } catch (error) {
+      if (!isCurrentSessionEpoch(epoch)) return
+      toast.error(toApiError(error, '放弃局部修订失败，请稍后重试').message)
     }
   }
 
@@ -329,8 +396,14 @@ export function MinutesTab({ meetingId, onOpenMaterials, onOpenTranscriptions }:
 
   // 编辑态保持挂载以防 409 刷新或远端状态变更直接销毁本地未保存草稿
   const editingActive = isEditing
-  const remoteEditBlocked = isEditing && minutes.status !== 'draft'
+  const isRevisionRunning = activeRevision?.status === 'running'
+  const isRevisionAwaiting = activeRevision?.status === 'awaiting_confirmation'
+  const hasActiveRevision = isRevisionRunning || isRevisionAwaiting
+  const remoteEditBlocked = isEditing && (minutes.status !== 'draft' || hasActiveRevision)
   const showDualPane = editingActive || minutes.status === 'draft' || minutes.status === 'archived'
+  const showRevisionPanel = minutes.status === 'draft' && !editingActive
+  const showDiffView = showRevisionPanel && isRevisionAwaiting && activeRevision?.preview != null
+  const editorFormId = `minutes-editor-form-${minutes.id}`
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -338,10 +411,16 @@ export function MinutesTab({ meetingId, onOpenMaterials, onOpenTranscriptions }:
         minutes={minutes}
         materials={materials}
         isEditing={editingActive}
+        editorFormId={editorFormId}
+        remoteEditBlocked={remoteEditBlocked}
+        isSaving={updateMutation.isPending}
         isArchiving={archiveMutation.isPending}
         isUnarchiving={unarchiveMutation.isPending}
         isDeleting={deleteMutation.isPending}
+        isRevisionRunning={isRevisionRunning}
+        hasActiveRevision={hasActiveRevision}
         onEnterEdit={() => setIsEditing(true)}
+        onCancelEdit={() => setIsEditing(false)}
         onArchive={handleArchive}
         onUnarchive={handleUnarchive}
         onOpenRegenerate={() => setRegenerateOpen(true)}
@@ -350,7 +429,7 @@ export function MinutesTab({ meetingId, onOpenMaterials, onOpenTranscriptions }:
 
       {showDualPane ? (
         <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
-          {/* 左栏：纪要正文在左区块内水平居中并独立滚动 */}
+          {/* 左栏：纪要正文（待确认修订时切换原地 Diff 视图） */}
           <div className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
             <div className="mx-auto flex max-w-3xl flex-col gap-5">
               {minutesQuery.isError && (
@@ -372,13 +451,18 @@ export function MinutesTab({ meetingId, onOpenMaterials, onOpenTranscriptions }:
               {editingActive ? (
                 <MinutesEditorView
                   key={minutes.id}
+                  formId={editorFormId}
                   minutes={minutes}
                   isSaving={updateMutation.isPending}
-                  isArchiving={archiveMutation.isPending}
                   remoteEditBlocked={remoteEditBlocked}
-                  onCancel={() => setIsEditing(false)}
                   onSaveDraft={handleSaveDraft}
-                  onSaveAndArchive={handleSaveAndArchive}
+                />
+              ) : showDiffView && activeRevision?.preview ? (
+                <MinutesDiffView
+                  minutes={minutes}
+                  preview={activeRevision.preview}
+                  activeSegmentId={activeCitation?.segment_id ?? null}
+                  onSelectCitation={handleSelectCitation}
                 />
               ) : (
                 <MinutesReadView
@@ -390,9 +474,24 @@ export function MinutesTab({ meetingId, onOpenMaterials, onOpenTranscriptions }:
             </div>
           </div>
 
-          {/* 右栏：独立滚动协同/溯源栏（上槽预留后续 Agent 自然语言修订，下区展示原文溯源） */}
+          {/* 右栏：独立滚动协同/溯源栏（上槽在草稿非编辑态挂载 Agent 局部修订面板，下区展示原文溯源） */}
           <aside className="flex min-h-[260px] shrink-0 flex-col border-t lg:min-h-0 lg:w-[380px] lg:border-t-0 lg:border-l xl:w-[420px]">
-            <div data-slot="minutes-agent-revision-slot" className="shrink-0" />
+            <div data-slot="minutes-agent-revision-slot" className="shrink-0">
+              {showRevisionPanel && (
+                <MinutesRevisionPanel
+                  minutes={minutes}
+                  activeRevision={activeRevision}
+                  instructionDraft={revisionInstruction}
+                  isSubmitting={createRevisionMutation.isPending}
+                  isAccepting={acceptRevisionMutation.isPending}
+                  isRejecting={rejectRevisionMutation.isPending}
+                  onInstructionChange={setRevisionInstruction}
+                  onSubmitRevision={handleCreateRevision}
+                  onAcceptRevision={handleAcceptRevision}
+                  onRejectRevision={handleRejectRevision}
+                />
+              )}
+            </div>
             <MinutesSourcePanel
               meetingId={meetingId}
               materials={materials}

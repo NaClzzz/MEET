@@ -13,6 +13,9 @@ const SCROLL_DURATION_MS = 500
 /** 定位顶部预留间距（像素，与 scroll-mt-4 一致） */
 const SCROLL_OFFSET_PX = 16
 
+/** Markdown 安全渲染禁止元素列表（禁止纪要正文触发外部图片请求） */
+const MARKDOWN_DISALLOWED_ELEMENTS = ['img']
+
 /** 纪要清爽阅读视图属性 */
 interface MinutesReadViewProps {
   minutes: MeetingMinutesDetail
@@ -259,7 +262,13 @@ export function MinutesReadView({
                   )}
 
                   <div className="markdown-body">
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{section.detail}</ReactMarkdown>
+                    <ReactMarkdown
+                      remarkPlugins={[remarkGfm]}
+                      disallowedElements={MARKDOWN_DISALLOWED_ELEMENTS}
+                      unwrapDisallowed
+                    >
+                      {section.detail}
+                    </ReactMarkdown>
                   </div>
                 </div>
               ))}

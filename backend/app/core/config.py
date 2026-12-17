@@ -1,6 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from pydantic import field_validator
@@ -52,6 +52,7 @@ class Settings(BaseSettings):
     llm_model: str = "deepseek-v4.1-flash-1017"
     llm_enable_thinking: bool | None = False
     minutes_llm_enable_thinking: bool | None = False
+    minutes_checkpointer_backend: Literal["postgres", "memory"] = "postgres"
     llm_api_key: str = ""
     llm_base_url: str = ""
     chat_llm_enable_thinking: bool | None = False
@@ -83,6 +84,15 @@ class Settings(BaseSettings):
         if isinstance(value, str) and not value.strip():
             return None
         return value  # type: ignore[return-value]
+
+    @field_validator("minutes_checkpointer_backend", mode="before")
+    @classmethod
+    def validate_minutes_checkpointer_backend(cls, value: str) -> str:
+        """规整并校验纪要局部修订 Checkpointer 后端类型（postgres 或 memory）"""
+        cleaned = str(value).strip().lower()
+        if cleaned not in {"postgres", "memory"}:
+            raise ValueError("MINUTES_CHECKPOINTER_BACKEND 仅支持 postgres 或 memory")
+        return cleaned
 
     @field_validator("chat_rag_top_k")
     @classmethod
