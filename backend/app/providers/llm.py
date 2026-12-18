@@ -1,8 +1,13 @@
 import asyncio
 import inspect
+import logging
 import re
+import time
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -25,12 +30,100 @@ from app.schemas.minutes import (
     SemanticReviewPayload,
 )
 
+logger = logging.getLogger(__name__)
+
 # 提取 Prompt 中 [S{segment_id}] 标记的正则表达式
 _SEGMENT_TAG_RE = re.compile(r"\[S(\d+)\b")
 # 提取 Prompt 中既有条目稳定 ID（dec_*/sec_*/act_*）的正则表达式
 _DECISION_ID_RE = re.compile(r"\b(dec_[A-Za-z0-9_]+)\b")
 _SECTION_ID_RE = re.compile(r"\b(sec_[A-Za-z0-9_]+)\b")
 _ACTION_ID_RE = re.compile(r"\b(act_[A-Za-z0-9_]+)\b")
+
+
+@dataclass(slots=True)
+class LLMCallUsage:
+    """单次 LLM 调用的 Token 用量、缓存命中与耗时采样记录"""
+
+    operation: str
+    model: str
+    prompt_tokens: int
+    completion_tokens: int
+    total_tokens: int
+    cached_tokens: int
+    latency_ms: int
+    ttft_ms: int | None = None
+    success: bool = True
+    error: str | None = None
+
+
+# 单次 LLM 调用用量采样回调类型
+LLMUsageCallback = Callable[[LLMCallUsage], None]
+
+# 当前异步上下文挂载的 LLM 用量采集回调（默认关闭，零业务侵入）
+_LLM_USAGE_CALLBACK: ContextVar[LLMUsageCallback | None] = ContextVar(
+    "llm_usage_callback",
+    default=None,
+)
+
+
+@contextmanager
+def capture_llm_usage(callback: LLMUsageCallback) -> Iterator[None]:
+    """在当前异步上下文内挂载 LLM 用量与耗时采集回调，退出时自动恢复"""
+    token = _LLM_USAGE_CALLBACK.set(callback)
+    try:
+        yield
+    finally:
+        _LLM_USAGE_CALLBACK.reset(token)
+
+
+def _read_field(obj: Any, name: str, default: Any = None) -> Any:
+    """兼容对象属性与字典键读取字段值"""
+    if obj is None:
+        return default
+    if isinstance(obj, dict):
+        return obj.get(name, default)
+    return getattr(obj, name, default)
+
+
+def _to_non_negative_int(value: Any) -> int:
+    """将任意数值字段安全规整为非负整数"""
+    if isinstance(value, bool) or value is None:
+        return 0
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return 0
+    return max(0, parsed)
+
+
+def _extract_usage_metrics(usage: Any) -> tuple[int, int, int, int]:
+    """从 OpenAI / 百炼兼容响应 usage 中提取 (prompt, completion, total, cached) 令牌数"""
+    if usage is None:
+        return 0, 0, 0, 0
+
+    prompt_tokens = _to_non_negative_int(_read_field(usage, "prompt_tokens", 0))
+    completion_tokens = _to_non_negative_int(_read_field(usage, "completion_tokens", 0))
+    total_tokens = _to_non_negative_int(_read_field(usage, "total_tokens", 0))
+    if total_tokens == 0 and (prompt_tokens or completion_tokens):
+        total_tokens = prompt_tokens + completion_tokens
+
+    prompt_details = _read_field(usage, "prompt_tokens_details", None)
+    cached_tokens = _to_non_negative_int(_read_field(prompt_details, "cached_tokens", 0))
+    if cached_tokens == 0:
+        # 兼容部分 OpenAI 兼容端点直接在 usage 顶层返回 prompt_cache_hit_tokens
+        cached_tokens = _to_non_negative_int(_read_field(usage, "prompt_cache_hit_tokens", 0))
+    return prompt_tokens, completion_tokens, total_tokens, cached_tokens
+
+
+def _emit_llm_usage(record: LLMCallUsage) -> None:
+    """若当前上下文挂载了采集回调则派发采样记录，确保采集异常不影响主链路"""
+    callback = _LLM_USAGE_CALLBACK.get()
+    if callback is None:
+        return
+    try:
+        callback(record)
+    except Exception:
+        logger.warning("LLM 用量采集回调执行异常 (operation=%s)", record.operation, exc_info=True)
 
 
 class LLMError(RuntimeError):
@@ -106,6 +199,7 @@ class OpenAICompatibleLLMProvider(LLMProvider):
     async def _request_structured_json(
         self,
         *,
+        operation: str,
         schema_name: str,
         json_schema: dict[str, Any],
         system_prompt: str,
@@ -134,25 +228,93 @@ class OpenAICompatibleLLMProvider(LLMProvider):
         if enable_thinking is not None:
             request_kwargs["extra_body"] = {"enable_thinking": enable_thinking}
 
-        if self._client is not None:
-            response = await self._client.chat.completions.create(**request_kwargs)
-        else:
-            async with httpx.AsyncClient(
-                timeout=httpx.Timeout(180.0, connect=15.0),
-                trust_env=False,
-            ) as http_client:
-                sdk_client = AsyncOpenAI(
-                    api_key=self._api_key,
-                    base_url=self._base_url,
-                    http_client=http_client,
+        track_usage = _LLM_USAGE_CALLBACK.get() is not None
+        t0 = time.monotonic()
+        try:
+            if self._client is not None:
+                response = await self._client.chat.completions.create(**request_kwargs)
+            else:
+                async with httpx.AsyncClient(
+                    timeout=httpx.Timeout(180.0, connect=15.0),
+                    trust_env=False,
+                ) as http_client:
+                    sdk_client = AsyncOpenAI(
+                        api_key=self._api_key,
+                        base_url=self._base_url,
+                        http_client=http_client,
+                    )
+                    response = await sdk_client.chat.completions.create(**request_kwargs)
+        except Exception as exc:
+            if track_usage:
+                _emit_llm_usage(
+                    LLMCallUsage(
+                        operation=operation,
+                        model=self._model,
+                        prompt_tokens=0,
+                        completion_tokens=0,
+                        total_tokens=0,
+                        cached_tokens=0,
+                        latency_ms=int((time.monotonic() - t0) * 1000),
+                        success=False,
+                        error=str(exc),
+                    )
                 )
-                response = await sdk_client.chat.completions.create(**request_kwargs)
+            raise
+
+        latency_ms = int((time.monotonic() - t0) * 1000)
+        prompt_tokens, completion_tokens, total_tokens, cached_tokens = (
+            _extract_usage_metrics(getattr(response, "usage", None))
+            if track_usage
+            else (0, 0, 0, 0)
+        )
 
         if not response.choices:
+            if track_usage:
+                _emit_llm_usage(
+                    LLMCallUsage(
+                        operation=operation,
+                        model=self._model,
+                        prompt_tokens=prompt_tokens,
+                        completion_tokens=completion_tokens,
+                        total_tokens=total_tokens,
+                        cached_tokens=cached_tokens,
+                        latency_ms=latency_ms,
+                        success=False,
+                        error="模型未返回有效候选结果",
+                    )
+                )
             raise LLMError("模型未返回有效候选结果")
         content = response.choices[0].message.content
         if not content or not content.strip():
+            if track_usage:
+                _emit_llm_usage(
+                    LLMCallUsage(
+                        operation=operation,
+                        model=self._model,
+                        prompt_tokens=prompt_tokens,
+                        completion_tokens=completion_tokens,
+                        total_tokens=total_tokens,
+                        cached_tokens=cached_tokens,
+                        latency_ms=latency_ms,
+                        success=False,
+                        error="模型返回内容为空",
+                    )
+                )
             raise LLMError("模型返回内容为空")
+
+        if track_usage:
+            _emit_llm_usage(
+                LLMCallUsage(
+                    operation=operation,
+                    model=self._model,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    total_tokens=total_tokens,
+                    cached_tokens=cached_tokens,
+                    latency_ms=latency_ms,
+                    success=True,
+                )
+            )
         return _strip_json_code_fence(content)
 
     async def generate_structured_minutes(
@@ -162,6 +324,7 @@ class OpenAICompatibleLLMProvider(LLMProvider):
     ) -> GeneratedMinutesPayload:
         """使用严格 json_schema 调用 Chat Completions 并解析为纪要 Pydantic 模型"""
         raw_json = await self._request_structured_json(
+            operation="generate_minutes",
             schema_name="meeting_minutes",
             json_schema=MINUTES_JSON_SCHEMA,
             system_prompt=system_prompt,
@@ -180,6 +343,7 @@ class OpenAICompatibleLLMProvider(LLMProvider):
     ) -> SemanticReviewPayload:
         """显式关闭思考模式调用语义审阅并解析为结构化评审模型"""
         raw_json = await self._request_structured_json(
+            operation="review_semantics",
             schema_name="minutes_semantic_review",
             json_schema=SEMANTIC_CRITIC_JSON_SCHEMA,
             system_prompt=system_prompt,
@@ -198,6 +362,7 @@ class OpenAICompatibleLLMProvider(LLMProvider):
     ) -> MinutesRevisionPatchPayload:
         """显式关闭思考模式调用局部修订 Patch 生成并解析为严格结构化模型"""
         raw_json = await self._request_structured_json(
+            operation="revision_patch",
             schema_name="minutes_revision_patch",
             json_schema=MINUTES_REVISION_PATCH_JSON_SCHEMA,
             system_prompt=system_prompt,
@@ -218,26 +383,50 @@ class OpenAICompatibleLLMProvider(LLMProvider):
         if not self._api_key and self._client is None:
             raise LLMError("未配置 LLM_API_KEY 或 DASHSCOPE_API_KEY，无法调用大模型对话")
 
+        track_usage = _LLM_USAGE_CALLBACK.get() is not None
         request_kwargs: dict[str, Any] = {
             "model": self._model,
             "messages": messages,
             "stream": True,
         }
+        if track_usage:
+            request_kwargs["stream_options"] = {"include_usage": True}
         if enable_thinking is not None:
             request_kwargs["extra_body"] = {"enable_thinking": enable_thinking}
 
+        t0 = time.monotonic()
+        ttft_ms: int | None = None
+        last_usage: Any = None
+        stream_success = False
+        stream_error: str | None = None
+
         async def _consume_stream(sdk_client: AsyncOpenAI) -> AsyncIterator[str]:
             """消费底层异步流并确保退出或取消时安全关闭流资源"""
-            stream = await sdk_client.chat.completions.create(**request_kwargs)
+            nonlocal ttft_ms, last_usage, stream_success, stream_error
+            try:
+                stream = await sdk_client.chat.completions.create(**request_kwargs)
+            except Exception as exc:
+                stream_error = str(exc)
+                raise
+
             try:
                 async for chunk in stream:
+                    chunk_usage = getattr(chunk, "usage", None)
+                    if chunk_usage is not None:
+                        last_usage = chunk_usage
                     choices = getattr(chunk, "choices", None)
                     if not choices:
                         continue
                     delta = getattr(choices[0], "delta", None)
                     piece = getattr(delta, "content", None) if delta is not None else None
                     if isinstance(piece, str) and piece:
+                        if ttft_ms is None:
+                            ttft_ms = int((time.monotonic() - t0) * 1000)
                         yield piece
+                stream_success = True
+            except Exception as exc:
+                stream_error = str(exc)
+                raise
             finally:
                 close_fn = getattr(stream, "close", None)
                 if callable(close_fn):
@@ -245,22 +434,41 @@ class OpenAICompatibleLLMProvider(LLMProvider):
                     if inspect.isawaitable(res):
                         await res
 
-        if self._client is not None:
-            async for piece in _consume_stream(self._client):
-                yield piece
-            return
-
-        async with httpx.AsyncClient(
-            timeout=httpx.Timeout(180.0, connect=15.0),
-            trust_env=False,
-        ) as http_client:
-            sdk_client = AsyncOpenAI(
-                api_key=self._api_key,
-                base_url=self._base_url,
-                http_client=http_client,
-            )
-            async for piece in _consume_stream(sdk_client):
-                yield piece
+        try:
+            if self._client is not None:
+                async for piece in _consume_stream(self._client):
+                    yield piece
+            else:
+                async with httpx.AsyncClient(
+                    timeout=httpx.Timeout(180.0, connect=15.0),
+                    trust_env=False,
+                ) as http_client:
+                    sdk_client = AsyncOpenAI(
+                        api_key=self._api_key,
+                        base_url=self._base_url,
+                        http_client=http_client,
+                    )
+                    async for piece in _consume_stream(sdk_client):
+                        yield piece
+        finally:
+            if track_usage:
+                prompt_tokens, completion_tokens, total_tokens, cached_tokens = (
+                    _extract_usage_metrics(last_usage)
+                )
+                _emit_llm_usage(
+                    LLMCallUsage(
+                        operation="chat_stream",
+                        model=self._model,
+                        prompt_tokens=prompt_tokens,
+                        completion_tokens=completion_tokens,
+                        total_tokens=total_tokens,
+                        cached_tokens=cached_tokens,
+                        latency_ms=int((time.monotonic() - t0) * 1000),
+                        ttft_ms=ttft_ms,
+                        success=stream_success,
+                        error=stream_error,
+                    )
+                )
 
 
 class MockLLMProvider(LLMProvider):

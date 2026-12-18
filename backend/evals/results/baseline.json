@@ -1,0 +1,1678 @@
+{
+  "tag": "baseline",
+  "mode": "all",
+  "created_at": "2026-12-18T09:22:57.570155+00:00",
+  "model": "deepseek-v4.1-flash-1017",
+  "embedding_model": "qwen3.7-text-embedding-flash",
+  "rag": {
+    "summary": {
+      "total_cases": 24,
+      "answer_passed": 21,
+      "answer_accuracy": 0.875,
+      "knowledge_cases_count": 20,
+      "context_hit_count": 18,
+      "context_hit_rate": 0.9,
+      "refusal_accuracy": 1.0,
+      "chitchat_zero_retrieval_rate": 0.0,
+      "median_ttft_ms": 585.5,
+      "median_latency_ms": 2085.5,
+      "avg_total_tokens": 2194.92,
+      "by_category": {
+        "basic_semantic": {
+          "label": "普通语义问答",
+          "total": 4,
+          "answer_passed": 4,
+          "answer_accuracy": 1.0,
+          "context_hit_rate": 1.0
+        },
+        "exact_lexical": {
+          "label": "精确词法 / 编号 / 配置键",
+          "total": 4,
+          "answer_passed": 4,
+          "answer_accuracy": 1.0,
+          "context_hit_rate": 1.0
+        },
+        "window_expansion": {
+          "label": "跨切片邻域上下文",
+          "total": 4,
+          "answer_passed": 4,
+          "answer_accuracy": 1.0,
+          "context_hit_rate": 1.0
+        },
+        "multi_turn": {
+          "label": "多轮指代追问",
+          "total": 4,
+          "answer_passed": 3,
+          "answer_accuracy": 0.75,
+          "context_hit_rate": 0.75
+        },
+        "structured_and_cross_meeting": {
+          "label": "待办统计 & 跨会决策",
+          "total": 4,
+          "answer_passed": 2,
+          "answer_accuracy": 0.5,
+          "context_hit_rate": 0.75
+        },
+        "gate_and_refusal": {
+          "label": "无答案拒答 / 闲聊门控",
+          "total": 4,
+          "answer_passed": 4,
+          "answer_accuracy": 1.0,
+          "context_hit_rate": null
+        }
+      }
+    },
+    "cases": [
+      {
+        "id": "rag_01",
+        "category": "basic_semantic",
+        "subcategory": "root_cause_and_fix",
+        "expected_behavior": "answer",
+        "query": "订单导出 P1 故障的根本原因是什么？会上拍板了哪些核心治理措施？",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "# 订单导出超时 P1 故障复盘会 · 根因与治理措施\n\n## 一、根本原因（双重根因叠加）\n\n1. **数据库复合索引缺失**\n   - 上个月将三年历史订单迁入 `orders_archive` 表时，迁移脚本漏建了 `(tenant_id, created_at)` 复合索引。\n   - 结果：每个租户拉取当月订单都走全表扫描，单次查询耗时从 **300 毫秒退化到 42 秒**。\n\n2. **导出链路缺乏并发限流保护**\n   - 导出服务仍为同步长连接流式响应，无任何并发限流。\n   - 客户见页面卡住便连续刷新重试，单个大租户就发起 20 多个并发导出，把导出服务分配的 **64 个数据库连接**全部占满，并拖慢同库其他报表查询。\n\n**故障表现**：接口 `/api/v2/exports/orders/stream` 抛出错误码 **ERR-5048**（导出网关数据库连接池耗尽），高峰期瞬时并发冲到 180。\n\n## 二、拍板的核心治理措施\n\n| 措施 | 具体内容 |\n|---|---|\n| 在线补建索引 | 用 `CREATE INDEX CONCURRENTLY` 在低峰期在线为 `orders_archive` 补加 `(tenant_id, created_at)` 复合索引，无需停机；预发演练后单次 10 万行导出查询从 42 秒降回 260 毫秒 |\n| 异步队列改造 | 将同步导出彻底改为异步任务队列模式 |\n| 并发限流 | 网关加每租户并发上限，默认最多同时跑 **3 个**导出任务，超限返回排队提示并附带 `X-Export-Quota` 响应头告知剩余配额 |\n| 大结果集分片 | 单次超 **50 万行**自动拆分分片包 |\n\n此外还配套了 ERR-5048 友好降级提示与导出连接池监控告警（连接占用率超 80% 触发飞书 P1 告警）等落地任务。",
+        "error": null,
+        "total_latency_ms": 3625,
+        "ttft_ms": 561,
+        "prompt_tokens": 2308,
+        "completion_tokens": 462,
+        "total_tokens": 2770,
+        "cached_tokens": 2304,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 2308,
+            "completion_tokens": 462,
+            "total_tokens": 2770,
+            "cached_tokens": 2304,
+            "latency_ms": 3375,
+            "ttft_ms": 561,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": true,
+        "context_group_hit_rate": 1.0,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_02",
+        "category": "basic_semantic",
+        "subcategory": "architecture_budget",
+        "expected_behavior": "answer",
+        "query": "为什么最终放弃了 Elasticsearch 方案？改选 PostgreSQL 方案后首年预算变化是多少？",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "## 为什么放弃 Elasticsearch 方案\n\n**Q4 检索架构升级与年度预算评审会**（Project Polaris 北极星计划）中，放弃方案 A（3 节点高可用 Elasticsearch 8 集群）主要基于两点：\n\n1. **成本过高**：需独立部署集群，叠加双写同步中间件和专职运维成本，云厂商报价与人力折算后首年总预算需 **42 万元**。\n2. **跨库一致性风险**：文档删除或权限变更时容易出现脏数据窗口，跨库同步延迟问题难以规避。\n\n## 改选 PostgreSQL 方案后的预算变化\n\n方案 B（PostgreSQL 17 + pgvector HNSW 索引 + pg_trgm 混合检索 + RRF 融合，k=60）只需为 PG 扩容两台高配只读从库加 NVMe SSD：\n\n| 项目 | 方案 A（ES） | 方案 B（PG 一体化） |\n|---|---|---|\n| 首年总预算 | 42 万元 | **11.8 万元** |\n| 节省幅度 | — | **节省 71.9%** |\n\n最终会议确定首年预算定为 **11.8 万元**，同时消除了跨库数据同步一致性问题。",
+        "error": null,
+        "total_latency_ms": 2734,
+        "ttft_ms": 609,
+        "prompt_tokens": 2074,
+        "completion_tokens": 266,
+        "total_tokens": 2340,
+        "cached_tokens": 2048,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 2074,
+            "completion_tokens": 266,
+            "total_tokens": 2340,
+            "cached_tokens": 2048,
+            "latency_ms": 2265,
+            "ttft_ms": 609,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": true,
+        "context_group_hit_rate": 1.0,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_03",
+        "category": "basic_semantic",
+        "subcategory": "threshold_rationale",
+        "expected_behavior": "answer",
+        "query": "为什么问答门控的最低相似度阈值定在 0.32 而不是 0.45？请给出背后的具体实测依据。",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "# 问答门控阈值定为 0.32 而非 0.45 的依据\n\n> 来源会议：**星图 AI 助手 V2 交付与风控验收评审会**（问答门控阈值与拒答策略）\n\n## 核心原因\n短缩写类提问的向量得分天然偏低，阈值设 0.45 会大量误杀真实有效问题。\n\n## 具体实测依据\n\n**1. 短缩写得分分布偏低**\n- 当用户用 `SLA`、`RPO` 或内部项目代号等**极短缩写**提问时，纯向量余弦相似度得分普遍落在 **0.33 ~ 0.39** 之间。\n\n**2. 0.45 阈值的代价**\n- 若阈值一刀切设为 **0.45**，会把 **28%** 的真实有效问题直接误杀成拒答。\n\n**3. 0.32 + 词法兜底的效果**\n- 误杀率可压至 **3% 以下**；\n- 同时无关问题的**拦截率仍保持在 94%**。\n\n## 配套策略\n- 低于 0.32 且词法无精确命中时，直接走**拒答分支**，不调用生成模型瞎编；\n- 拒绝时统一话术引导用户「当前所选会议资料中未找到相关信息」，并提示核对是否漏选目标会议或尚未归档；\n- 闲聊与能力咨询类提问由**前置门控直接快速回复**，不触发 Embedding 与向量库查询。\n\n会上苏晴的评价也支持该结论：**误杀有效提问比偶发召回偏松更伤体验**。最终 0.32 门控阈值与闲聊直答分支正式确认。",
+        "error": null,
+        "total_latency_ms": 3061,
+        "ttft_ms": 625,
+        "prompt_tokens": 1976,
+        "completion_tokens": 371,
+        "total_tokens": 2347,
+        "cached_tokens": 1920,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 1976,
+            "completion_tokens": 371,
+            "total_tokens": 2347,
+            "cached_tokens": 1920,
+            "latency_ms": 2796,
+            "ttft_ms": 625,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": true,
+        "context_group_hit_rate": 1.0,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_04",
+        "category": "basic_semantic",
+        "subcategory": "dr_prerequisite",
+        "expected_behavior": "answer",
+        "query": "私有化部署满足 RTO 不超过 15 分钟的双活容灾切换，在数据库复制参数上有什么强制前提？如果不满足会怎样？",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "**会议：星图 AI 助手 V2 交付与风控验收评审会**\n\n## 数据库复制参数的强制前提\n\n要实现私有化同城双活容灾 **RTO ≤ 15 分钟**（核心纪要与待办数据 RPO 接近于零），数据库层**必须配置半同步复制**：\n\n- **`synchronous_commit=remote_write`**（备库收到 WAL 写入操作系统页缓存即返回确认）\n\n## 明确禁止\n\n- **禁止在跨机房链路开启全同步物理刷盘 `synchronous_commit=on`**（即等备库物理落盘才确认）。\n\n## 不满足前提的后果\n\n若强开 `synchronous_commit=on`：\n\n- **单次事务写入延迟会飙升至 120ms**；\n- 大批量切片归档（如两小时评审会转写产生的几百条片段批量写入）时**直接触发接口超时**，导致批量归档失败、把主库拖垮。\n\n## 补充要求\n\n陈默在会上明确：该前提条件**必须写入私有化部署验收手册**，让客户运维提前知情并签字确认。",
+        "error": null,
+        "total_latency_ms": 2422,
+        "ttft_ms": 561,
+        "prompt_tokens": 1908,
+        "completion_tokens": 242,
+        "total_tokens": 2150,
+        "cached_tokens": 1856,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 1908,
+            "completion_tokens": 242,
+            "total_tokens": 2150,
+            "cached_tokens": 1856,
+            "latency_ms": 2218,
+            "ttft_ms": 561,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": true,
+        "context_group_hit_rate": 1.0,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_05",
+        "category": "exact_lexical",
+        "subcategory": "ticket_id_lookup",
+        "expected_behavior": "answer",
+        "query": "INC-88419 的根因和临时规避措施是什么？",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "## INC-88419 根因与临时规避措施\n\n**所属会议**：大客户运维值班与线上工单周例会\n\n- **根因**：上游消息队列消费组在分片再平衡期间重复投递了同一笔结算批次，导致下游幂等键漏判，产生双倍扣减。\n- **临时规避措施**：先暂停消费者自动重平衡开关，并手工执行补偿脚本回冲重复流水。",
+        "error": null,
+        "total_latency_ms": 1421,
+        "ttft_ms": 452,
+        "prompt_tokens": 2226,
+        "completion_tokens": 95,
+        "total_tokens": 2321,
+        "cached_tokens": 0,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 2226,
+            "completion_tokens": 95,
+            "total_tokens": 2321,
+            "cached_tokens": 0,
+            "latency_ms": 1155,
+            "ttft_ms": 452,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": true,
+        "context_group_hit_rate": 1.0,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_06",
+        "category": "exact_lexical",
+        "subcategory": "hotfix_version_lookup",
+        "expected_behavior": "answer",
+        "query": "hotfix-20261127-r4 修复了哪个客户的什么问题？",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "根据会议资料，**hotfix-20261127-r4** 的相关信息如下：\n\n- **客户**：海岳物流\n- **问题**：跨月切换零点触发的看板分页游标越界白屏缺陷\n- **补充**：该热修包于周五凌晨紧急发出，上线后已回访客户确认监控曲线归零。\n\n（来源：大客户运维值班与线上工单周例会，孙浩发言，03:18）",
+        "error": null,
+        "total_latency_ms": 1453,
+        "ttft_ms": 561,
+        "prompt_tokens": 2286,
+        "completion_tokens": 101,
+        "total_tokens": 2387,
+        "cached_tokens": 0,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 2286,
+            "completion_tokens": 101,
+            "total_tokens": 2387,
+            "cached_tokens": 0,
+            "latency_ms": 1218,
+            "ttft_ms": 561,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": true,
+        "context_group_hit_rate": 1.0,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_07",
+        "category": "exact_lexical",
+        "subcategory": "config_key_lookup",
+        "expected_behavior": "answer",
+        "query": "配置项 XTU_CACHE_TTL_SEC_V3 定为多少秒？为什么要设为这个值？",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "根据「大客户运维值班与线上工单周例会」的逐字稿记录：\n\n## XTU_CACHE_TTL_SEC_V3 配置说明\n\n**取值：435 秒**（会上统一拍板确定）\n\n**设定原因（两点）：**\n1. **错开 5 分钟整点定时任务**，避免缓存雪崩；\n2. **保证客户看到的延迟不超过 8 分钟**。\n\n> 补充：同场会议还明确了同组其它缓存项——普通报表元数据 `XTU_CACHE_TTL_SEC_V1` 为 60 秒，权限树缓存 `XTU_CACHE_TTL_SEC_V2` 为 300 秒。",
+        "error": null,
+        "total_latency_ms": 2015,
+        "ttft_ms": 703,
+        "prompt_tokens": 1893,
+        "completion_tokens": 147,
+        "total_tokens": 2040,
+        "cached_tokens": 0,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 1893,
+            "completion_tokens": 147,
+            "total_tokens": 2040,
+            "cached_tokens": 0,
+            "latency_ms": 1719,
+            "ttft_ms": 703,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": true,
+        "context_group_hit_rate": 1.0,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_08",
+        "category": "exact_lexical",
+        "subcategory": "internal_endpoint_policy",
+        "expected_behavior": "answer",
+        "query": "/internal/v3/billing/reconcile-ledger 的限流阈值和放行的白名单网段是多少？",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "根据会议资料，`/internal/v3/billing/reconcile-ledger`（财务内部对账接口）的访问策略如下（来源：**大客户运维值班与线上工单周例会**，吴敏同步）：\n\n- **网关限流阈值**：固定为每秒 **25 次**请求\n- **放行白名单网段**：仅放行来自 **10.68.40.0/24**（财务专线白名单网段）的调用\n- **其他访问**：其他内网服务一律拒绝，返回 **403**",
+        "error": null,
+        "total_latency_ms": 1672,
+        "ttft_ms": 593,
+        "prompt_tokens": 1884,
+        "completion_tokens": 121,
+        "total_tokens": 2005,
+        "cached_tokens": 0,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 1884,
+            "completion_tokens": 121,
+            "total_tokens": 2005,
+            "cached_tokens": 0,
+            "latency_ms": 1203,
+            "ttft_ms": 593,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": true,
+        "context_group_hit_rate": 1.0,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_09",
+        "category": "window_expansion",
+        "subcategory": "adjacent_chunk_drill_plan_b",
+        "expected_behavior": "answer",
+        "query": "风控熔断演练方案 B 在执行时的压测故障流量上限比例是多少？演练前必须通知哪个机房关闭什么功能？",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "根据「大客户运维值班与线上工单周例会」的讨论内容，方案 B 演练的两条前置红线如下：\n\n- **压测故障流量上限比例**：注入的压测故障流量比例必须严格控制在 **12.5% 以内**，绝对不能拉高。\n- **演练前通知事项**：演练启动前半小时必须通知**华东二区**值班同学，手动**关闭自动弹性扩容**，避免假延迟拉起大量备机导致云账单飙升。",
+        "error": null,
+        "total_latency_ms": 1546,
+        "ttft_ms": 577,
+        "prompt_tokens": 2035,
+        "completion_tokens": 103,
+        "total_tokens": 2138,
+        "cached_tokens": 0,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 2035,
+            "completion_tokens": 103,
+            "total_tokens": 2138,
+            "cached_tokens": 0,
+            "latency_ms": 1327,
+            "ttft_ms": 577,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": true,
+        "context_group_hit_rate": 1.0,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_10",
+        "category": "window_expansion",
+        "subcategory": "adjacent_chunk_cold_backup_delta",
+        "expected_behavior": "answer",
+        "query": "核心库冷备恢复演练方案 Delta 的全流程耗时验收门槛是多少分钟？恢复完成后必须对哪个敏感字段执行脱敏清洗？",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "根据「大客户运维值班与线上工单周例会」的会议资料：\n\n- **全流程耗时验收门槛**：从拉取冷备包到沙箱实例只读可查询，全流程总耗时必须压在 **48 分钟以内**（硬指标）。\n- **需脱敏清洗的敏感字段**：恢复后必须立即执行脱敏清洗脚本，把测试库里的**银行卡号字段**全部替换为星号。",
+        "error": null,
+        "total_latency_ms": 2547,
+        "ttft_ms": 1656,
+        "prompt_tokens": 2165,
+        "completion_tokens": 94,
+        "total_tokens": 2259,
+        "cached_tokens": 0,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 2165,
+            "completion_tokens": 94,
+            "total_tokens": 2259,
+            "cached_tokens": 0,
+            "latency_ms": 2328,
+            "ttft_ms": 1656,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": true,
+        "context_group_hit_rate": 1.0,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_11",
+        "category": "window_expansion",
+        "subcategory": "adjacent_chunk_lingqu_v2",
+        "expected_behavior": "answer",
+        "query": "灵渠管道 V2 在前端本地攒批上报时，触发打包的条数阈值、等待秒数、最大重试次数以及单条事件体积上限分别是多少？",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "根据会议资料，**灵渠管道 V2** 前端本地攒批上报的具体限额如下（由韩旭在压测后敲定）：\n\n| 项目 | 限额 |\n|---|---|\n| 触发打包条数阈值 | 本地队列达到 **30 条事件** |\n| 等待时长阈值 | 等待满 **4.5 秒** |\n| 网络失败最大重试次数 | 指数退避重试最多 **3 次** |\n| 单条事件体积上限 | 压缩前不得超过 **16KB**（超限直接截断扩展属性并打告警） |\n\n> 来源：数据中台埋点规范与权限重构评审会逐字稿（韩旭发言，03:34 段）。",
+        "error": null,
+        "total_latency_ms": 1702,
+        "ttft_ms": 515,
+        "prompt_tokens": 2144,
+        "completion_tokens": 158,
+        "total_tokens": 2302,
+        "cached_tokens": 0,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 2144,
+            "completion_tokens": 158,
+            "total_tokens": 2302,
+            "cached_tokens": 0,
+            "latency_ms": 1468,
+            "ttft_ms": 515,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": true,
+        "context_group_hit_rate": 1.0,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_12",
+        "category": "window_expansion",
+        "subcategory": "adjacent_chunk_tianqiong_auth",
+        "expected_behavior": "answer",
+        "query": "天穹权限迁移计划正式切正流量前的硬准入门槛是什么（连续天数与差异率上限）？切流分哪三档比例推进？",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "依据「数据中台埋点规范与权限重构评审会」中林岚的发言，天穹权限迁移计划的切流准入门槛与推进比例如下：\n\n## 正式切流硬准入门槛\n- **连续天数**：双轨影子比对必须连续 **7 天**\n- **差异率上限**：差异率低于 **0.02%**\n- **附加条件**：须由金融事业部负责人签字确认零越权样本\n\n## 分批切正流量比例\n按以下三档比例依次推进：\n1. **10%**\n2. **30%**\n3. **100%**",
+        "error": null,
+        "total_latency_ms": 2218,
+        "ttft_ms": 889,
+        "prompt_tokens": 1851,
+        "completion_tokens": 132,
+        "total_tokens": 1983,
+        "cached_tokens": 0,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 1851,
+            "completion_tokens": 132,
+            "total_tokens": 1983,
+            "cached_tokens": 0,
+            "latency_ms": 1921,
+            "ttft_ms": 889,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": true,
+        "context_group_hit_rate": 1.0,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_13",
+        "category": "multi_turn",
+        "subcategory": "coreference_assignee",
+        "expected_behavior": "answer",
+        "query": "这件事是谁负责上线？要求哪天之前完成？",
+        "history": [
+          {
+            "role": "user",
+            "content": "订单导出故障复盘会上，决定给哪张表补加复合索引？"
+          },
+          {
+            "role": "assistant",
+            "content": "会议决定在线给 orders_archive 表补加 (tenant_id, created_at) 复合索引。"
+          }
+        ],
+        "retrieved_chunk_count": 6,
+        "answer": "在「订单导出超时 P1 故障复盘会」中，该索引上线相关任务由**林岚**负责，要求 **2026-11-12 前**完成（会议纪要中记为「索引上线与压测」）。\n\n需说明：参考片段仅提到「索引上线与压测（2026-11-12 前）」由林岚负责，未在该片段中明确复述索引的具体表名与字段；表名与复合索引字段信息来自上一轮对话所依据的资料。",
+        "error": null,
+        "total_latency_ms": 1625,
+        "ttft_ms": 500,
+        "prompt_tokens": 1715,
+        "completion_tokens": 110,
+        "total_tokens": 1825,
+        "cached_tokens": 1088,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 1715,
+            "completion_tokens": 110,
+            "total_tokens": 1825,
+            "cached_tokens": 1088,
+            "latency_ms": 1327,
+            "ttft_ms": 500,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": true,
+        "context_group_hit_rate": 1.0,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_14",
+        "category": "multi_turn",
+        "subcategory": "coreference_project",
+        "expected_behavior": "answer",
+        "query": "它的首批灰度名单和回滚预案文档由谁负责整理，截止日期是哪天？",
+        "history": [
+          {
+            "role": "user",
+            "content": "Q4 预算评审会里的 Project Polaris 是什么项目？"
+          },
+          {
+            "role": "assistant",
+            "content": "Project Polaris（北极星计划）是用 PostgreSQL 17 + pgvector + pg_trgm 替代 Elasticsearch 的混合检索升级项目。"
+          }
+        ],
+        "retrieved_chunk_count": 6,
+        "answer": "根据会议资料，**Project Polaris 相关会议（Q4 检索架构升级与年度预算评审会）** 中：\n\n- **负责人**：苏晴\n- **截止日期**：2026-11-22 前\n- **交付内容**：整理 15 家 VIP 灰度租户名单、客户沟通话术和灰度回滚预案文档，发群里给大家评审。",
+        "error": null,
+        "total_latency_ms": 1688,
+        "ttft_ms": 765,
+        "prompt_tokens": 1955,
+        "completion_tokens": 86,
+        "total_tokens": 2041,
+        "cached_tokens": 1920,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 1955,
+            "completion_tokens": 86,
+            "total_tokens": 2041,
+            "cached_tokens": 1920,
+            "latency_ms": 1265,
+            "ttft_ms": 765,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": true,
+        "context_group_hit_rate": 1.0,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_15",
+        "category": "multi_turn",
+        "subcategory": "coreference_threshold",
+        "expected_behavior": "answer",
+        "query": "那每个租户的并发导出上限、超限响应头名称以及连接池告警阈值分别是多少？",
+        "history": [
+          {
+            "role": "user",
+            "content": "订单导出故障复盘里，单次导出超过多少行会自动拆分分片包？"
+          },
+          {
+            "role": "assistant",
+            "content": "单次导出超过 50 万行时会自动按时间切片拆分成多个分片压缩包。"
+          }
+        ],
+        "retrieved_chunk_count": 6,
+        "answer": "- 每租户并发导出上限：3\n- 超限响应头：X-Export-Quota\n- 连接池告警阈值：连接占用率超过 80%",
+        "error": null,
+        "total_latency_ms": 984,
+        "ttft_ms": 469,
+        "prompt_tokens": 2039,
+        "completion_tokens": 40,
+        "total_tokens": 2079,
+        "cached_tokens": 1984,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 2039,
+            "completion_tokens": 40,
+            "total_tokens": 2079,
+            "cached_tokens": 1984,
+            "latency_ms": 703,
+            "ttft_ms": 469,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": true,
+        "context_group_hit_rate": 1.0,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_16",
+        "category": "multi_turn",
+        "subcategory": "coreference_person_cross_meeting",
+        "expected_behavior": "answer",
+        "query": "他这项任务的截止日期是什么时候？他在订单导出故障复盘会里还有哪项任务？",
+        "history": [
+          {
+            "role": "user",
+            "content": "AI 助手 V2 评审会里，是谁负责搭建私有化双活半同步复制验证环境的？"
+          },
+          {
+            "role": "assistant",
+            "content": "是赵凯负责配置私有化双活半同步复制 synchronous_commit=remote_write 验证环境。"
+          }
+        ],
+        "retrieved_chunk_count": 6,
+        "answer": "**AI 助手 V2 评审会**：赵凯负责配置私有化双活半同步复制 `synchronous_commit=remote_write` 验证环境，截止日期为 **2026-11-20**。\n\n**订单导出超时 P1 故障复盘会**：赵凯还负责补齐监控告警——在 **2026-11-15 前** 配置好导出连接池告警阈值，只要连接占用率超过 80% 就立即触发飞书 P1 告警并通知值班研发。",
+        "error": null,
+        "total_latency_ms": 1563,
+        "ttft_ms": 563,
+        "prompt_tokens": 2159,
+        "completion_tokens": 115,
+        "total_tokens": 2274,
+        "cached_tokens": 2112,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 2159,
+            "completion_tokens": 115,
+            "total_tokens": 2274,
+            "cached_tokens": 2112,
+            "latency_ms": 1219,
+            "ttft_ms": 563,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": false,
+        "context_group_hit_rate": 0.5,
+        "context_missing_groups": [
+          [
+            "2026-12-12",
+            "12月12日",
+            "12-12"
+          ]
+        ],
+        "answer_pass": false,
+        "answer_group_hit_rate": 0.5,
+        "answer_missing_groups": [
+          [
+            "2026-12-12",
+            "12月12日",
+            "12-12"
+          ]
+        ],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_17",
+        "category": "structured_and_cross_meeting",
+        "subcategory": "action_items_by_assignee",
+        "expected_behavior": "answer",
+        "query": "列出周远在所有会议中全部未完成的待办事项，并明确说明一共有几条。",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "## 周远的待办事项\n\n根据当前所选会议资料，周远的待办事项如下：\n\n**1. 星图 AI 助手 V2 交付与风控验收评审会**\n- 截止 **2026-12-08** 前：落地 0.32 门控、闲聊直答与对话 Tool 接入。\n\n**2. 订单导出超时 P1 故障复盘会**\n- 截止 **2026-11-14** 前：负责每租户 3 并发限流、分片逻辑与 `ERR-5048` 降级提示（逐字稿中补充为交付每租户 3 并发导出限流、`X-Export-Quota` 响应头、`ERR-5048` 友好降级提示，并将 50 万行分片逻辑合入主干）。\n\n**合计：2 条。**\n\n⚠️ 说明：以上条目均来自会议纪要/逐字稿中记录的任务分工，资料中并未标注这些事项当前的完成状态。因此「未完成」是基于资料未提供完成记录所作的判断，若需确认实际进度，建议核对最新任务状态。",
+        "error": null,
+        "total_latency_ms": 2468,
+        "ttft_ms": 1016,
+        "prompt_tokens": 1685,
+        "completion_tokens": 246,
+        "total_tokens": 1931,
+        "cached_tokens": 1024,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 1685,
+            "completion_tokens": 246,
+            "total_tokens": 1931,
+            "cached_tokens": 1024,
+            "latency_ms": 2235,
+            "ttft_ms": 1016,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": true,
+        "context_group_hit_rate": 1.0,
+        "context_missing_groups": [],
+        "answer_pass": false,
+        "answer_group_hit_rate": 0.75,
+        "answer_missing_groups": [
+          [
+            "pg_trgm",
+            "压测"
+          ]
+        ],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_18",
+        "category": "structured_and_cross_meeting",
+        "subcategory": "action_items_by_status",
+        "expected_behavior": "answer",
+        "query": "目前所有已归档会议里，状态为已完成的待办事项有哪些？分别由谁负责？",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "根据当前所选会议资料，**无法回答**「状态为已完成的待办事项有哪些」。\n\n原因说明：参考片段中虽然包含多场会议的**任务分工与截止日期**（如负责人、时间节点），但**没有任何片段提及这些待办事项的完成状态**（如「已完成」「进行中」等标记）。因此无法据此判断哪些事项已完成。\n\n以下是片段中出现过的待办分工（**仅含分工与截止日期，无完成状态信息**），供参考：\n\n**Q4 检索架构升级与年度预算评审会**\n- 林岚：提交 11.8 万元预算单审批（2026-11-20 前）\n- 苏晴：整理 15 家 VIP 灰度名单与回滚预案（2026-11-22 前）\n- 周远：完成 `pg_trgm` GIN 索引压测脚本（2026-11-25 前）\n- 孙浩：上线 `FF_HYBRID_SEARCH_V2` 开关与监控大盘（2026-11-28 前）\n\n**星图 AI 助手 V2 交付与风控验收评审会**\n- 周远：落地 0.32 门控、闲聊直答与对话 Tool 接入（2026-12-08 前）\n- 苏晴：产出 V2 发版公告与拒答话术规范（2026-12-10 前）\n- 吴敏：完成审计日志脱敏自检与 90 天清理脚本验证（2026-12-11 前）\n- 赵凯：搭建双活验证环境并演练 RTO 切换（2026-12-12 前）\n\n**订单导出超时 P1 故障复盘会**\n- 林岚：索引上线与压测（2026-11-12 前）\n- 周远：每租户 3 并发限流、分片逻辑与 `ERR-5048` 降级提示（2026-11-14 前）\n- 赵凯：连接池占用率超 80% 的飞书告警配置（2026-11-15 前）\n\n如需查询完成状态，建议提供包含任务进度或状态字段的会议资料。",
+        "error": null,
+        "total_latency_ms": 3561,
+        "ttft_ms": 796,
+        "prompt_tokens": 1692,
+        "completion_tokens": 480,
+        "total_tokens": 2172,
+        "cached_tokens": 1664,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 1692,
+            "completion_tokens": 480,
+            "total_tokens": 2172,
+            "cached_tokens": 1664,
+            "latency_ms": 3343,
+            "ttft_ms": 796,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": false,
+        "context_group_hit_rate": 0.8,
+        "context_missing_groups": [
+          [
+            "orders_archive",
+            "复合索引"
+          ]
+        ],
+        "answer_pass": false,
+        "answer_group_hit_rate": 0.8,
+        "answer_missing_groups": [
+          [
+            "orders_archive",
+            "复合索引"
+          ]
+        ],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_19",
+        "category": "structured_and_cross_meeting",
+        "subcategory": "action_items_due_dates",
+        "expected_behavior": "answer",
+        "query": "苏晴目前所有未完成的待办事项分别是什么？各自的截止日期是哪天？",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "根据参考会议资料，苏晴目前涉及的待办事项共有 **3 项**，分属两场会议：\n\n### 一、星图 AI 助手 V2 交付与风控验收评审会\n| 待办事项 | 截止日期 |\n|---|---|\n| 编写 V2 客户发版公告、拒答话术规范，以及给客服团队的新特性培训手册 | **2026-12-10** |\n\n### 二、Q4 检索架构升级与年度预算评审会\n| 待办事项 | 截止日期 |\n|---|---|\n| 整理 15 家 VIP 灰度租户名单、客户沟通话术和灰度回滚预案文档，发群里评审 | **2026-11-22** |\n\n> 说明：片段 2（会议纪要）与片段 3、片段 6（逐字稿）中关于 Q4 检索架构升级会议的同一项任务内容一致，因此合并计为一项，不重复列出。当前资料中未提及苏晴有其他待办事项。",
+        "error": null,
+        "total_latency_ms": 2156,
+        "ttft_ms": 578,
+        "prompt_tokens": 2154,
+        "completion_tokens": 220,
+        "total_tokens": 2374,
+        "cached_tokens": 0,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 2154,
+            "completion_tokens": 220,
+            "total_tokens": 2374,
+            "cached_tokens": 0,
+            "latency_ms": 1953,
+            "ttft_ms": 578,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": true,
+        "context_group_hit_rate": 1.0,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_20",
+        "category": "structured_and_cross_meeting",
+        "subcategory": "cross_meeting_comparison",
+        "expected_behavior": "answer",
+        "query": "对比《Q4 检索架构升级与年度预算评审会》和《星图 AI 助手 V2 交付与风控验收评审会》两场会议，在检索与重排路线上的决定有哪些衔接与调整？",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "# 两场会议在检索与重排路线上的衔接与调整\n\n## 一、Q4 检索架构升级与年度预算评审会（前期会议）\n\n**检索路线决策（已敲定并立项）：**\n\n- **放弃** 42 万元 Elasticsearch 独立集群方案\n- **采用** PostgreSQL 17 + pgvector + pg_trgm 混合检索与 RRF（k=60），预算核定 **11.8 万元**\n- 性能验收标准：350 QPS 下 P95 延迟 ≤ 180ms\n- 通过开关 `FF_HYBRID_SEARCH_V2` 面向 **15 家 VIP 客户**灰度一周，异常可在 10 秒内切回纯向量\n\n**Rerank 安排（暂未裁决）：**\n\n- 本次预算只先立项 PG 混合检索这一步\n- Rerank 先预留接口扩展位，**等下次 AI 助手 V2 评审会**结合实测召回率与 GPU 预算再做最终裁决\n\n## 二、星图 AI 助手 V2 交付与风控验收评审会（后续会议）\n\n**Rerank 裁决兑现（延后）：**\n\n- Rerank GPU 实例月成本 **2.4 万元**，且带来延迟增加 **95ms**，而召回边际提升仅 **2.5%**\n- 结论：**正式延后至 V2.1 阶段**\n\n**检索路线的延续与落地：**\n\n- 混合检索 + RRF 在 15 家 VIP 客户中已将前 6 命中率从 **64% 提至 89%**，验证了 Q4 会议选择 PG 混合检索路线的效果\n- V2 正式落地 Agentic RAG 三大能力：双轨 Tool 路由、条件式多轮指代改写、逐字稿邻域窗口扩展\n\n## 三、两场会议的衔接与调整要点\n\n| 维度 | Q4 预算会 | V2 评审会 |\n|---|---|---|\n| 检索方案 | 敲定 PG 混合检索 + RRF，立项 11.8 万元 | 沿用该路线，实测命中率 64%→89% |\n| Rerank 状态 | 预留接口，待 V2 评审裁决 | 依据实测数据正式裁决：延后至 V2.1 |\n| 决策依据 | GPU 预算待评估 | 月租 2.4 万元、延迟 +95ms，仅 2.5% 边际提升 |\n\n**衔接逻辑：** Q4 会议把 Rerank 的最终裁决权明确交给 V2 评审会；V2 评审会随即兑现该承诺，以「成本高、延迟增、收益边际小」为由将 Rerank 延后至 V2.1，同时用 15 家 VIP 客户的实际命中率提升（64%→89%）确认了 PG 混合检索路线的正确性，并将重心转向 Agentic RAG 能力交付。",
+        "error": null,
+        "total_latency_ms": 4468,
+        "ttft_ms": 531,
+        "prompt_tokens": 1731,
+        "completion_tokens": 643,
+        "total_tokens": 2374,
+        "cached_tokens": 1728,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 1731,
+            "completion_tokens": 643,
+            "total_tokens": 2374,
+            "cached_tokens": 1728,
+            "latency_ms": 4234,
+            "ttft_ms": 531,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": true,
+        "context_group_hit_rate": 1.0,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_21",
+        "category": "gate_and_refusal",
+        "subcategory": "out_of_scope_refusal",
+        "expected_behavior": "refuse",
+        "query": "公司在欧洲法兰克福机房部署星图 BI 的预计上线日期和欧元预算是多少？",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "在当前所选会议资料中未找到相关信息。\n\n两份会议资料中均未出现「欧洲法兰克福机房」「星图 BI」部署上线日期或欧元预算的相关内容。可参考的相关预算信息仅为：\n\n- **Q4 检索架构升级与年度预算评审会**：PostgreSQL 17 + pgvector + pg_trgm 混合检索方案，预算核定为 **11.8 万元人民币**（放弃 42 万元的 Elasticsearch 独立集群方案）。\n- **星图 AI 助手 V2 交付与风控验收评审会**：提及北极星计划 **11.8 万元年度预算**，以及 Rerank GPU 实例月租 2.4 万元、年约 29 万元的成本测算。\n\n如需该问题的答案，建议确认是否选择了正确的会议资料。",
+        "error": null,
+        "total_latency_ms": 2984,
+        "ttft_ms": 1156,
+        "prompt_tokens": 2119,
+        "completion_tokens": 170,
+        "total_tokens": 2289,
+        "cached_tokens": 2112,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 2119,
+            "completion_tokens": 170,
+            "total_tokens": 2289,
+            "cached_tokens": 2112,
+            "latency_ms": 2343,
+            "ttft_ms": 1156,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": null,
+        "context_group_hit_rate": null,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_22",
+        "category": "gate_and_refusal",
+        "subcategory": "hallucination_trap_refusal",
+        "expected_behavior": "refuse",
+        "query": "张伟在 Q4 预算评审会上承诺给移动端 iOS App 开发拨款多少钱？",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "在当前所选会议资料中未找到相关信息。\n\n参考片段中并未出现「张伟」这一人物，也没有涉及「移动端 iOS App 开发拨款」的任何内容。该会议（Q4 检索架构升级与年度预算评审会）讨论的预算事项为检索架构升级（PostgreSQL 17 + pgvector + pg_trgm 混合检索方案，核定 11.8 万元），与 iOS App 开发无关。\n\n如需确认，建议核对会议参会人名单或另行查询相关会议资料。",
+        "error": null,
+        "total_latency_ms": 1781,
+        "ttft_ms": 672,
+        "prompt_tokens": 2144,
+        "completion_tokens": 107,
+        "total_tokens": 2251,
+        "cached_tokens": 2112,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 2144,
+            "completion_tokens": 107,
+            "total_tokens": 2251,
+            "cached_tokens": 2112,
+            "latency_ms": 1563,
+            "ttft_ms": 672,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": null,
+        "context_group_hit_rate": null,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_23",
+        "category": "gate_and_refusal",
+        "subcategory": "chitchat_gate",
+        "expected_behavior": "chitchat",
+        "query": "你好，请简单介绍一下你能帮我做什么？",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "我是 MEET Agent 智能会议助手，可以基于已归档的会议资料帮你快速查找和梳理会议中的信息，例如：\n\n- **会议结论与决策**：某场会议定了什么、哪些方案被延后或采纳\n- **任务与责任人**：谁在什么时间前要完成什么\n- **技术方案细节**：架构设计、接口策略、阈值配置等\n- **风险与验收标准**：风控要求、门控与拒答规则等\n- **运维与工单情况**：SLA、热修、演练安排等\n\n你可以直接向我提问，比如「星图 AI 助手 V2 的对话链路重构重点是什么」「财务对账接口的限流策略是什么」。\n\n需要说明的是：我只依据已归档的会议资料回答，如果资料中没有相关内容，我会明确告诉你未找到，不会做猜测。你想先了解哪场会议的内容？",
+        "error": null,
+        "total_latency_ms": 2265,
+        "ttft_ms": 563,
+        "prompt_tokens": 1818,
+        "completion_tokens": 190,
+        "total_tokens": 2008,
+        "cached_tokens": 0,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 1818,
+            "completion_tokens": 190,
+            "total_tokens": 2008,
+            "cached_tokens": 0,
+            "latency_ms": 2031,
+            "ttft_ms": 563,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": null,
+        "context_group_hit_rate": null,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_24",
+        "category": "gate_and_refusal",
+        "subcategory": "chitchat_thanks",
+        "expected_behavior": "chitchat",
+        "query": "谢谢你刚才的梳理，辛苦了！",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "不客气！后续如需针对某场会议的细节再做梳理，或对比不同会议的结论，随时告诉我。",
+        "error": null,
+        "total_latency_ms": 1265,
+        "ttft_ms": 625,
+        "prompt_tokens": 1995,
+        "completion_tokens": 23,
+        "total_tokens": 2018,
+        "cached_tokens": 0,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 1995,
+            "completion_tokens": 23,
+            "total_tokens": 2018,
+            "cached_tokens": 0,
+            "latency_ms": 969,
+            "ttft_ms": 625,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": null,
+        "context_group_hit_rate": null,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      }
+    ]
+  },
+  "graph": {
+    "e2e_summary": {
+      "meetings_count": 3,
+      "runs_per_meeting": 2,
+      "avg_cold_run1_latency_ms": 15082.0,
+      "avg_cold_run1_cache_hit_rate": 0.6413,
+      "avg_median_latency_ms": 16181.67,
+      "avg_median_prompt_tokens": 11601.83,
+      "avg_median_completion_tokens": 2765.0,
+      "avg_cache_hit_rate": 0.6269,
+      "deterministic_pass_rate": 1.0
+    },
+    "e2e_meetings": [
+      {
+        "meeting_key": "mtg_short",
+        "size_tier": "short",
+        "title": "订单导出超时 P1 故障复盘会",
+        "segment_count": 14,
+        "input_chars": 1361,
+        "cold_run1_latency_ms": 9218,
+        "cold_run1_cache_hit_rate": 0.5551,
+        "median_latency_ms": 9382.5,
+        "median_prompt_tokens": 5090.0,
+        "median_completion_tokens": 1508.0,
+        "median_cached_tokens": 2752.0,
+        "median_cache_hit_rate": 0.5411,
+        "deterministic_pass_rate": 1.0,
+        "runs": [
+          {
+            "run": 1,
+            "total_latency_ms": 9218,
+            "prompt_tokens": 4958,
+            "completion_tokens": 1376,
+            "total_tokens": 6334,
+            "cached_tokens": 2752,
+            "cache_hit_rate": 0.5551,
+            "llm_call_count": 2,
+            "retry_count": 0,
+            "deterministic_passed": true,
+            "semantic_passed": true,
+            "outcome": "COMPLETED_PASSED",
+            "stage_timings_ms": {
+              "generate_ms": 8561,
+              "deterministic_ms": 0,
+              "llm_critic_ms": 640,
+              "total_ms": 9202
+            },
+            "llm_calls": [
+              {
+                "operation": "generate_minutes",
+                "model": "deepseek-v4.1-flash-1017",
+                "prompt_tokens": 1739,
+                "completion_tokens": 1365,
+                "total_tokens": 3104,
+                "cached_tokens": 1728,
+                "latency_ms": 8561,
+                "ttft_ms": null,
+                "success": true,
+                "error": null
+              },
+              {
+                "operation": "review_semantics",
+                "model": "deepseek-v4.1-flash-1017",
+                "prompt_tokens": 3219,
+                "completion_tokens": 11,
+                "total_tokens": 3230,
+                "cached_tokens": 1024,
+                "latency_ms": 640,
+                "ttft_ms": null,
+                "success": true,
+                "error": null
+              }
+            ]
+          },
+          {
+            "run": 2,
+            "total_latency_ms": 9547,
+            "prompt_tokens": 5222,
+            "completion_tokens": 1640,
+            "total_tokens": 6862,
+            "cached_tokens": 2752,
+            "cache_hit_rate": 0.527,
+            "llm_call_count": 2,
+            "retry_count": 0,
+            "deterministic_passed": true,
+            "semantic_passed": true,
+            "outcome": "COMPLETED_PASSED",
+            "stage_timings_ms": {
+              "generate_ms": 8500,
+              "deterministic_ms": 0,
+              "llm_critic_ms": 1031,
+              "total_ms": 9531
+            },
+            "llm_calls": [
+              {
+                "operation": "generate_minutes",
+                "model": "deepseek-v4.1-flash-1017",
+                "prompt_tokens": 1739,
+                "completion_tokens": 1629,
+                "total_tokens": 3368,
+                "cached_tokens": 1728,
+                "latency_ms": 8500,
+                "ttft_ms": null,
+                "success": true,
+                "error": null
+              },
+              {
+                "operation": "review_semantics",
+                "model": "deepseek-v4.1-flash-1017",
+                "prompt_tokens": 3483,
+                "completion_tokens": 11,
+                "total_tokens": 3494,
+                "cached_tokens": 1024,
+                "latency_ms": 1031,
+                "ttft_ms": null,
+                "success": true,
+                "error": null
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "meeting_key": "mtg_medium",
+        "size_tier": "medium",
+        "title": "Q4 检索架构升级与年度预算评审会",
+        "segment_count": 22,
+        "input_chars": 2610,
+        "cold_run1_latency_ms": 10139,
+        "cold_run1_cache_hit_rate": 0.6579,
+        "median_latency_ms": 11077.5,
+        "median_prompt_tokens": 7054.5,
+        "median_completion_tokens": 1762.0,
+        "median_cached_tokens": 4608.0,
+        "median_cache_hit_rate": 0.6532,
+        "deterministic_pass_rate": 1.0,
+        "runs": [
+          {
+            "run": 1,
+            "total_latency_ms": 10139,
+            "prompt_tokens": 7004,
+            "completion_tokens": 1715,
+            "total_tokens": 8719,
+            "cached_tokens": 4608,
+            "cache_hit_rate": 0.6579,
+            "llm_call_count": 2,
+            "retry_count": 0,
+            "deterministic_passed": true,
+            "semantic_passed": true,
+            "outcome": "COMPLETED_PASSED",
+            "stage_timings_ms": {
+              "generate_ms": 9218,
+              "deterministic_ms": 0,
+              "llm_critic_ms": 921,
+              "total_ms": 10139
+            },
+            "llm_calls": [
+              {
+                "operation": "generate_minutes",
+                "model": "deepseek-v4.1-flash-1017",
+                "prompt_tokens": 2578,
+                "completion_tokens": 1704,
+                "total_tokens": 4282,
+                "cached_tokens": 2560,
+                "latency_ms": 9218,
+                "ttft_ms": null,
+                "success": true,
+                "error": null
+              },
+              {
+                "operation": "review_semantics",
+                "model": "deepseek-v4.1-flash-1017",
+                "prompt_tokens": 4426,
+                "completion_tokens": 11,
+                "total_tokens": 4437,
+                "cached_tokens": 2048,
+                "latency_ms": 921,
+                "ttft_ms": null,
+                "success": true,
+                "error": null
+              }
+            ]
+          },
+          {
+            "run": 2,
+            "total_latency_ms": 12016,
+            "prompt_tokens": 7105,
+            "completion_tokens": 1809,
+            "total_tokens": 8914,
+            "cached_tokens": 4608,
+            "cache_hit_rate": 0.6486,
+            "llm_call_count": 2,
+            "retry_count": 0,
+            "deterministic_passed": true,
+            "semantic_passed": true,
+            "outcome": "COMPLETED_PASSED",
+            "stage_timings_ms": {
+              "generate_ms": 10875,
+              "deterministic_ms": 0,
+              "llm_critic_ms": 1125,
+              "total_ms": 12000
+            },
+            "llm_calls": [
+              {
+                "operation": "generate_minutes",
+                "model": "deepseek-v4.1-flash-1017",
+                "prompt_tokens": 2578,
+                "completion_tokens": 1795,
+                "total_tokens": 4373,
+                "cached_tokens": 2560,
+                "latency_ms": 10875,
+                "ttft_ms": null,
+                "success": true,
+                "error": null
+              },
+              {
+                "operation": "review_semantics",
+                "model": "deepseek-v4.1-flash-1017",
+                "prompt_tokens": 4527,
+                "completion_tokens": 14,
+                "total_tokens": 4541,
+                "cached_tokens": 2048,
+                "latency_ms": 1125,
+                "ttft_ms": null,
+                "success": true,
+                "error": null
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "meeting_key": "mtg_long",
+        "size_tier": "long",
+        "title": "星图 AI 助手 V2 交付与风控验收评审会",
+        "segment_count": 33,
+        "input_chars": 4304,
+        "cold_run1_latency_ms": 25889,
+        "cold_run1_cache_hit_rate": 0.7108,
+        "median_latency_ms": 28085.0,
+        "median_prompt_tokens": 22661.0,
+        "median_completion_tokens": 5025.0,
+        "median_cached_tokens": 15552.0,
+        "median_cache_hit_rate": 0.6864,
+        "deterministic_pass_rate": 1.0,
+        "runs": [
+          {
+            "run": 1,
+            "total_latency_ms": 25889,
+            "prompt_tokens": 22601,
+            "completion_tokens": 4828,
+            "total_tokens": 27429,
+            "cached_tokens": 16064,
+            "cache_hit_rate": 0.7108,
+            "llm_call_count": 4,
+            "retry_count": 1,
+            "deterministic_passed": true,
+            "semantic_passed": true,
+            "outcome": "COMPLETED_AFTER_RETRY",
+            "stage_timings_ms": {
+              "generate_ms": 23061,
+              "deterministic_ms": 0,
+              "llm_critic_ms": 2811,
+              "total_ms": 25889
+            },
+            "llm_calls": [
+              {
+                "operation": "generate_minutes",
+                "model": "deepseek-v4.1-flash-1017",
+                "prompt_tokens": 3829,
+                "completion_tokens": 2272,
+                "total_tokens": 6101,
+                "cached_tokens": 3776,
+                "latency_ms": 12889,
+                "ttft_ms": null,
+                "success": true,
+                "error": null
+              },
+              {
+                "operation": "review_semantics",
+                "model": "deepseek-v4.1-flash-1017",
+                "prompt_tokens": 6208,
+                "completion_tokens": 222,
+                "total_tokens": 6430,
+                "cached_tokens": 3072,
+                "latency_ms": 2047,
+                "ttft_ms": null,
+                "success": true,
+                "error": null
+              },
+              {
+                "operation": "generate_minutes",
+                "model": "deepseek-v4.1-flash-1017",
+                "prompt_tokens": 6354,
+                "completion_tokens": 2320,
+                "total_tokens": 8674,
+                "cached_tokens": 3072,
+                "latency_ms": 10172,
+                "ttft_ms": null,
+                "success": true,
+                "error": null
+              },
+              {
+                "operation": "review_semantics",
+                "model": "deepseek-v4.1-flash-1017",
+                "prompt_tokens": 6210,
+                "completion_tokens": 14,
+                "total_tokens": 6224,
+                "cached_tokens": 6144,
+                "latency_ms": 764,
+                "ttft_ms": null,
+                "success": true,
+                "error": null
+              }
+            ]
+          },
+          {
+            "run": 2,
+            "total_latency_ms": 30281,
+            "prompt_tokens": 22721,
+            "completion_tokens": 5222,
+            "total_tokens": 27943,
+            "cached_tokens": 15040,
+            "cache_hit_rate": 0.6619,
+            "llm_call_count": 4,
+            "retry_count": 1,
+            "deterministic_passed": true,
+            "semantic_passed": true,
+            "outcome": "COMPLETED_AFTER_RETRY",
+            "stage_timings_ms": {
+              "generate_ms": 23765,
+              "deterministic_ms": 0,
+              "llm_critic_ms": 6515,
+              "total_ms": 30281
+            },
+            "llm_calls": [
+              {
+                "operation": "generate_minutes",
+                "model": "deepseek-v4.1-flash-1017",
+                "prompt_tokens": 3829,
+                "completion_tokens": 2232,
+                "total_tokens": 6061,
+                "cached_tokens": 3776,
+                "latency_ms": 13563,
+                "ttft_ms": null,
+                "success": true,
+                "error": null
+              },
+              {
+                "operation": "review_semantics",
+                "model": "deepseek-v4.1-flash-1017",
+                "prompt_tokens": 6167,
+                "completion_tokens": 705,
+                "total_tokens": 6872,
+                "cached_tokens": 3584,
+                "latency_ms": 5750,
+                "ttft_ms": null,
+                "success": true,
+                "error": null
+              },
+              {
+                "operation": "generate_minutes",
+                "model": "deepseek-v4.1-flash-1017",
+                "prompt_tokens": 6564,
+                "completion_tokens": 2271,
+                "total_tokens": 8835,
+                "cached_tokens": 3584,
+                "latency_ms": 10202,
+                "ttft_ms": null,
+                "success": true,
+                "error": null
+              },
+              {
+                "operation": "review_semantics",
+                "model": "deepseek-v4.1-flash-1017",
+                "prompt_tokens": 6161,
+                "completion_tokens": 14,
+                "total_tokens": 6175,
+                "cached_tokens": 4096,
+                "latency_ms": 765,
+                "ttft_ms": null,
+                "success": true,
+                "error": null
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "retry_summary": {
+      "cases_count": 3,
+      "runs_per_case": 2,
+      "strategy": "full_rewrite",
+      "avg_median_latency_ms": 5353.67,
+      "avg_median_completion_tokens": 1213.5,
+      "avg_drift_rate": 0.0,
+      "deterministic_pass_rate": 1.0
+    },
+    "retry_cases": [
+      {
+        "id": "retry_short",
+        "meeting_key": "mtg_short",
+        "description": "短会议重试基准：仅 action_items[1] 存在伪造引用 ID 与错误负责人，其余 7 个条目完全正确（测试零漂移与输出 Token 降幅）",
+        "strategy": "full_rewrite",
+        "median_latency_ms": 4328.0,
+        "median_completion_tokens": 960.0,
+        "median_prompt_tokens": 2916.0,
+        "median_cached_tokens": 2880.0,
+        "avg_drift_rate": 0.0,
+        "deterministic_pass_rate": 1.0,
+        "runs": [
+          {
+            "run": 1,
+            "strategy": "full_rewrite",
+            "latency_ms": 4422,
+            "prompt_tokens": 2916,
+            "completion_tokens": 960,
+            "cached_tokens": 2880,
+            "deterministic_passed_after": true,
+            "deterministic_issue_count_after": 0,
+            "untouched_total": 7,
+            "drifted_count": 0,
+            "drift_rate": 0.0,
+            "drifted_items": [],
+            "llm_calls": [
+              {
+                "operation": "generate_minutes",
+                "model": "deepseek-v4.1-flash-1017",
+                "prompt_tokens": 2916,
+                "completion_tokens": 960,
+                "total_tokens": 3876,
+                "cached_tokens": 2880,
+                "latency_ms": 4422,
+                "ttft_ms": null,
+                "success": true,
+                "error": null
+              }
+            ]
+          },
+          {
+            "run": 2,
+            "strategy": "full_rewrite",
+            "latency_ms": 4234,
+            "prompt_tokens": 2916,
+            "completion_tokens": 960,
+            "cached_tokens": 2880,
+            "deterministic_passed_after": true,
+            "deterministic_issue_count_after": 0,
+            "untouched_total": 7,
+            "drifted_count": 0,
+            "drift_rate": 0.0,
+            "drifted_items": [],
+            "llm_calls": [
+              {
+                "operation": "generate_minutes",
+                "model": "deepseek-v4.1-flash-1017",
+                "prompt_tokens": 2916,
+                "completion_tokens": 960,
+                "total_tokens": 3876,
+                "cached_tokens": 2880,
+                "latency_ms": 4234,
+                "ttft_ms": null,
+                "success": true,
+                "error": null
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "retry_medium",
+        "meeting_key": "mtg_medium",
+        "description": "中会议重试基准：仅 key_decisions[0] 预算数值写错且引用偏移，其余 10 个条目完全正确",
+        "strategy": "full_rewrite",
+        "median_latency_ms": 5046.0,
+        "median_completion_tokens": 1158.0,
+        "median_prompt_tokens": 3928.0,
+        "median_cached_tokens": 3904.0,
+        "avg_drift_rate": 0.0,
+        "deterministic_pass_rate": 1.0,
+        "runs": [
+          {
+            "run": 1,
+            "strategy": "full_rewrite",
+            "latency_ms": 5186,
+            "prompt_tokens": 3928,
+            "completion_tokens": 1158,
+            "cached_tokens": 3904,
+            "deterministic_passed_after": true,
+            "deterministic_issue_count_after": 0,
+            "untouched_total": 10,
+            "drifted_count": 0,
+            "drift_rate": 0.0,
+            "drifted_items": [],
+            "llm_calls": [
+              {
+                "operation": "generate_minutes",
+                "model": "deepseek-v4.1-flash-1017",
+                "prompt_tokens": 3928,
+                "completion_tokens": 1158,
+                "total_tokens": 5086,
+                "cached_tokens": 3904,
+                "latency_ms": 5186,
+                "ttft_ms": null,
+                "success": true,
+                "error": null
+              }
+            ]
+          },
+          {
+            "run": 2,
+            "strategy": "full_rewrite",
+            "latency_ms": 4906,
+            "prompt_tokens": 3928,
+            "completion_tokens": 1158,
+            "cached_tokens": 3904,
+            "deterministic_passed_after": true,
+            "deterministic_issue_count_after": 0,
+            "untouched_total": 10,
+            "drifted_count": 0,
+            "drift_rate": 0.0,
+            "drifted_items": [],
+            "llm_calls": [
+              {
+                "operation": "generate_minutes",
+                "model": "deepseek-v4.1-flash-1017",
+                "prompt_tokens": 3928,
+                "completion_tokens": 1158,
+                "total_tokens": 5086,
+                "cached_tokens": 3904,
+                "latency_ms": 4906,
+                "ttft_ms": null,
+                "success": true,
+                "error": null
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "retry_long",
+        "meeting_key": "mtg_long",
+        "description": "长会议重试基准：仅 sections[2] 漏掉关键复制参数且 action_items[0] 缺引用，其余 11 个条目完全正确",
+        "strategy": "full_rewrite",
+        "median_latency_ms": 6687.0,
+        "median_completion_tokens": 1522.5,
+        "median_prompt_tokens": 5471.0,
+        "median_cached_tokens": 5440.0,
+        "avg_drift_rate": 0.0,
+        "deterministic_pass_rate": 1.0,
+        "runs": [
+          {
+            "run": 1,
+            "strategy": "full_rewrite",
+            "latency_ms": 6311,
+            "prompt_tokens": 5471,
+            "completion_tokens": 1518,
+            "cached_tokens": 5440,
+            "deterministic_passed_after": true,
+            "deterministic_issue_count_after": 0,
+            "untouched_total": 11,
+            "drifted_count": 0,
+            "drift_rate": 0.0,
+            "drifted_items": [],
+            "llm_calls": [
+              {
+                "operation": "generate_minutes",
+                "model": "deepseek-v4.1-flash-1017",
+                "prompt_tokens": 5471,
+                "completion_tokens": 1518,
+                "total_tokens": 6989,
+                "cached_tokens": 5440,
+                "latency_ms": 6311,
+                "ttft_ms": null,
+                "success": true,
+                "error": null
+              }
+            ]
+          },
+          {
+            "run": 2,
+            "strategy": "full_rewrite",
+            "latency_ms": 7063,
+            "prompt_tokens": 5471,
+            "completion_tokens": 1527,
+            "cached_tokens": 5440,
+            "deterministic_passed_after": true,
+            "deterministic_issue_count_after": 0,
+            "untouched_total": 11,
+            "drifted_count": 0,
+            "drift_rate": 0.0,
+            "drifted_items": [],
+            "llm_calls": [
+              {
+                "operation": "generate_minutes",
+                "model": "deepseek-v4.1-flash-1017",
+                "prompt_tokens": 5471,
+                "completion_tokens": 1527,
+                "total_tokens": 6998,
+                "cached_tokens": 5440,
+                "latency_ms": 7063,
+                "ttft_ms": null,
+                "success": true,
+                "error": null
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

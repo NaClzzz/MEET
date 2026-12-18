@@ -1,0 +1,2099 @@
+{
+  "version": "2.0",
+  "description": "MEET Agent 高区分度离线评测集：6 场同产品线仿真会议（3 场核心测 Graph+RAG，3 场扩充知识库规模与精确词法/跨段考题）+ 24 道 6 类分层 RAG 考题 + 3 组 Graph 强制重试回放草稿",
+  "eval_user": {
+    "username": "eval_runner@meet.local",
+    "display_name": "Eval 评测专用账号",
+    "role": "评测"
+  },
+  "meetings": [
+    {
+      "key": "mtg_short",
+      "include_in_graph_eval": true,
+      "size_tier": "short",
+      "title": "订单导出超时 P1 故障复盘会",
+      "start_time": "2026-11-10T10:00:00+08:00",
+      "end_time": "2026-11-10T10:35:00+08:00",
+      "host": "陈默",
+      "participants": "陈默、林岚、周远、赵凯",
+      "agenda": "1. 复盘 11 月 9 日晚订单导出 P1 故障时间线与根因；2. 确定数据库索引、限流与异步化改造方案；3. 明确各项修复任务负责人与上线截止日期。",
+      "materials": [
+        {
+          "key": "mat_short_transcript",
+          "filename": "p1_postmortem.mp3",
+          "material_type": "audio",
+          "mime_type": "audio/mpeg",
+          "segments": [
+            {
+              "key": "s1_01",
+              "seq": 1,
+              "source_type": "transcript",
+              "speaker": "陈默",
+              "start_ms": 0,
+              "end_ms": 22000,
+              "text": "大家好，我们准时开始昨天的订单导出超时 P1 故障复盘会。先对齐基本情况：昨天晚上八点十分到八点四十二分，大量租户点击批量导出月度订单时接口持续 504 超时，影响面涉及 37 家企业客户。"
+            },
+            {
+              "key": "s1_02",
+              "seq": 2,
+              "source_type": "transcript",
+              "speaker": "赵凯",
+              "start_ms": 22000,
+              "end_ms": 48000,
+              "text": "监控侧这边我补充精确日志数据。触发故障的是订单流式导出接口 /api/v2/exports/orders/stream，网关层统一抛出了错误码 ERR-5048，含义是导出网关数据库连接池耗尽。高峰期该接口瞬时并发冲到了 180，直接把主库分配给导出服务的 64 个连接全部占满。"
+            },
+            {
+              "key": "s1_03",
+              "seq": 3,
+              "source_type": "transcript",
+              "speaker": "林岚",
+              "start_ms": 48000,
+              "end_ms": 78000,
+              "text": "我查了慢查询日志，根因其实很清晰，是两个问题叠加导致的。第一，上个月刚把三年历史订单迁入 orders_archive 表，但迁移脚本漏建了 tenant_id, created_at 复合索引，结果每个租户拉取当月订单都在走全表扫描，单次查询耗时从 300 毫秒退化到 42 秒。"
+            },
+            {
+              "key": "s1_04",
+              "seq": 4,
+              "source_type": "transcript",
+              "speaker": "周远",
+              "start_ms": 78000,
+              "end_ms": 106000,
+              "text": "第二个叠加原因是导出服务目前还是同步长连接流式响应，而且没有任何并发限流保护。客户看页面卡住就连续刷新重点，单个大租户自己就发起了二十多个并发导出，把原本就很紧张的 64 个数据库连接彻底锁死，连带拖慢了同库的其他报表查询。"
+            },
+            {
+              "key": "s1_05",
+              "seq": 5,
+              "source_type": "transcript",
+              "speaker": "陈默",
+              "start_ms": 106000,
+              "end_ms": 132000,
+              "text": "根因很透彻，那我们直接拍板治理方案。林岚，索引这边需要停机窗口吗？"
+            },
+            {
+              "key": "s1_06",
+              "seq": 6,
+              "source_type": "transcript",
+              "speaker": "林岚",
+              "start_ms": 132000,
+              "end_ms": 162000,
+              "text": "不需要停机，用 PostgreSQL 的 CREATE INDEX CONCURRENTLY 在低峰期在线给 orders_archive 表补加 (tenant_id, created_at) 复合索引就行。我在预发环境已经演练过，补完索引后单次 10 万行导出查询耗时从 42 秒降回了 260 毫秒。"
+            },
+            {
+              "key": "s1_07",
+              "seq": 7,
+              "source_type": "transcript",
+              "speaker": "周远",
+              "start_ms": 162000,
+              "end_ms": 198000,
+              "text": "光加索引还不够，防止大促期间再被打爆，我建议把同步导出彻底改成异步任务队列模式。同时在网关加每租户并发上限，默认每个租户最多同时跑 3 个导出任务，超限时直接返回排队提示并附带 X-Export-Quota 响应头告诉前端剩余配额。"
+            },
+            {
+              "key": "s1_08",
+              "seq": 8,
+              "source_type": "transcript",
+              "speaker": "陈默",
+              "start_ms": 198000,
+              "end_ms": 225000,
+              "text": "这个方案我完全同意。另外针对那种动辄上百万行的年度大单，我们是不是也加个熔断拆包规则？"
+            },
+            {
+              "key": "s1_09",
+              "seq": 9,
+              "source_type": "transcript",
+              "speaker": "周远",
+              "start_ms": 225000,
+              "end_ms": 252000,
+              "text": "对，我们可以定一条硬规则：单次导出超过 50 万行时自动按时间切片拆分成多个分片压缩包，避免单个 Worker 内存溢出，也方便客户断点下载。"
+            },
+            {
+              "key": "s1_10",
+              "seq": 10,
+              "source_type": "transcript",
+              "speaker": "陈默",
+              "start_ms": 252000,
+              "end_ms": 284000,
+              "text": "好，那两个核心方案正式拍板：第一，在线给 orders_archive 表补加 (tenant_id, created_at) 复合索引；第二，导出链路改为异步队列，每租户并发上限设为 3，引入 X-Export-Quota 响应头，且单次超 50 万行自动拆分分片包。"
+            },
+            {
+              "key": "s1_11",
+              "seq": 11,
+              "source_type": "transcript",
+              "speaker": "林岚",
+              "start_ms": 284000,
+              "end_ms": 308000,
+              "text": "分工我先认领，我负责在 2026-11-12 之前上线 orders_archive 复合索引，并对 /api/v2/exports/orders/stream 接口完成回归压测。"
+            },
+            {
+              "key": "s1_12",
+              "seq": 12,
+              "source_type": "transcript",
+              "speaker": "周远",
+              "start_ms": 308000,
+              "end_ms": 334000,
+              "text": "限流和异步化这块交给我，我在 2026-11-14 之前交付每租户 3 并发导出限流、X-Export-Quota 响应头以及 ERR-5048 友好降级提示，同时把 50 万行分片逻辑合入主干。"
+            },
+            {
+              "key": "s1_13",
+              "seq": 13,
+              "source_type": "transcript",
+              "speaker": "赵凯",
+              "start_ms": 334000,
+              "end_ms": 360000,
+              "text": "监控告警我来补齐。昨天其实直到接口全挂才报警，太晚了。我在 2026-11-15 之前配置好导出连接池告警阈值，只要连接占用率超过 80% 就立即触发飞书 P1 告警并通知值班研发。"
+            },
+            {
+              "key": "s1_14",
+              "seq": 14,
+              "source_type": "transcript",
+              "speaker": "陈默",
+              "start_ms": 360000,
+              "end_ms": 382000,
+              "text": "清晰明确，所有任务截止时间都记在待办里。大家抓紧推进，今天的复盘会就到这里，散会。"
+            }
+          ]
+        }
+      ],
+      "archived_minutes": {
+        "summary": "本次复盘会定位了 11 月 9 日订单导出接口 /api/v2/exports/orders/stream 触发 ERR-5048 超时故障的双重根因（orders_archive 表缺失复合索引与导出链路缺乏并发限流），拍板了在线补建复合索引、异步队列改造、每租户 3 并发限流与 50 万行自动分片治理方案，并明确了 3 项责任人及上线节点。",
+        "key_decisions": [
+          {
+            "id": "dec_s1",
+            "text": "在线为 orders_archive 表补加 (tenant_id, created_at) 复合索引，消除全表扫描导致的 42 秒慢查询。",
+            "segment_keys": ["s1_03", "s1_06", "s1_10"]
+          },
+          {
+            "id": "dec_s2",
+            "text": "将导出链路改造为异步队列，实施每租户 3 并发上限、返回 X-Export-Quota 响应头，且单次超 50 万行自动拆分分片包。",
+            "segment_keys": ["s1_07", "s1_09", "s1_10"]
+          }
+        ],
+        "sections": [
+          {
+            "id": "sec_s1",
+            "title": "故障现象与双重根因定位",
+            "overview": "接口 /api/v2/exports/orders/stream 抛出 ERR-5048，系缺复合索引与无并发限流叠加耗尽 64 个连接所致。",
+            "detail": "- 11 月 9 日 20:10-20:42，37 家企业客户在调用 `/api/v2/exports/orders/stream` 时遭遇 504 超时，网关错误码 `ERR-5048`（导出数据库连接池耗尽）。\n- 根因一：`orders_archive` 历史订单表缺失 `(tenant_id, created_at)` 复合索引，全表扫描导致单次查询耗时达 42 秒。\n- 根因二：同步长连接导出缺少并发限流，高峰并发 180 迅速占满 64 个数据库连接。",
+            "segment_keys": ["s1_02", "s1_03", "s1_04"]
+          },
+          {
+            "id": "sec_s2",
+            "title": "索引与异步限流治理方案",
+            "overview": "通过在线建索引、异步队列、每租户 3 并发限流与 50 万行自动分片彻底消除连接池雪崩风险。",
+            "detail": "- 数据库层：低峰期使用 `CREATE INDEX CONCURRENTLY` 在线补建 `(tenant_id, created_at)` 索引，预发实测查询降至 260ms。\n- 服务与网关层：改造为异步队列模式，设置每租户并发上限 3，超限返回排队提示及 `X-Export-Quota` 响应头。\n- 大数据量熔断：单次导出超过 50 万行自动按时间切片拆包。",
+            "segment_keys": ["s1_06", "s1_07", "s1_09"]
+          },
+          {
+            "id": "sec_s3",
+            "title": "监控告警与落地分工",
+            "overview": "明确索引上线、限流改造与 80% 连接池告警三项任务的责任人和截止日期。",
+            "detail": "- 林岚负责索引上线与压测（2026-11-12 前）。\n- 周远负责每租户 3 并发限流、分片逻辑与 `ERR-5048` 降级提示（2026-11-14 前）。\n- 赵凯负责连接池占用率超 80% 的飞书告警配置（2026-11-15 前）。",
+            "segment_keys": ["s1_11", "s1_12", "s1_13"]
+          }
+        ],
+        "action_items": [
+          {
+            "id": "act_s1",
+            "title": "在线上线 orders_archive 复合索引并回归压测 /api/v2/exports/orders/stream",
+            "assignee": "林岚",
+            "due_date": "2026-11-12",
+            "status": "done",
+            "segment_keys": ["s1_11"]
+          },
+          {
+            "id": "act_s2",
+            "title": "实现每租户 3 并发导出限流、X-Export-Quota 响应头及 ERR-5048 友好降级提示",
+            "assignee": "周远",
+            "due_date": "2026-11-14",
+            "status": "pending",
+            "segment_keys": ["s1_12"]
+          },
+          {
+            "id": "act_s3",
+            "title": "配置导出数据库连接池占用率超过 80% 触发飞书告警",
+            "assignee": "赵凯",
+            "due_date": "2026-11-15",
+            "status": "pending",
+            "segment_keys": ["s1_13"]
+          }
+        ]
+      }
+    },
+    {
+      "key": "mtg_medium",
+      "include_in_graph_eval": true,
+      "size_tier": "medium",
+      "title": "Q4 检索架构升级与年度预算评审会",
+      "start_time": "2026-11-18T14:00:00+08:00",
+      "end_time": "2026-11-18T15:20:00+08:00",
+      "host": "林岚",
+      "participants": "林岚、陈默、苏晴、周远、孙浩",
+      "agenda": "1. 评审星图知识库检索架构升级方案（Elasticsearch vs PostgreSQL 一体化混合检索）；2. 核定 Project Polaris 年度硬件预算与性能验收 SLA；3. 敲定灰度租户名单、功能开关及联调排期。",
+      "materials": [
+        {
+          "key": "mat_med_transcript",
+          "filename": "q4_arch_budget.mp4",
+          "material_type": "video",
+          "mime_type": "video/mp4",
+          "segments": [
+            {
+              "key": "s2_01",
+              "seq": 1,
+              "source_type": "transcript",
+              "speaker": "林岚",
+              "start_ms": 0,
+              "end_ms": 28000,
+              "text": "欢迎大家参加 Q4 检索架构升级与年度预算评审会。今天的核心议题就一件事：星图知识库和 AI 问答的底层检索升级项目——内部代号 Project Polaris，也就是北极星计划——到底要不要独立采购 Elasticsearch 集群，还是直接基于现有 PostgreSQL 17 做混合检索。"
+            },
+            {
+              "key": "s2_02",
+              "seq": 2,
+              "source_type": "transcript",
+              "speaker": "陈默",
+              "start_ms": 28000,
+              "end_ms": 62000,
+              "text": "我先把业务痛点同步一下。目前线上只跑纯 pgvector 余弦向量检索，客户反馈很集中：问大概语义还可以，但只要搜具体工单号、专有产品缩写、错误码或者人名，召回率掉得很厉害。同时随着归档文档破百万切片，跨租户过滤后经常拿不到足够的精准候选。"
+            },
+            {
+              "key": "s2_03",
+              "seq": 3,
+              "source_type": "transcript",
+              "speaker": "周远",
+              "start_ms": 62000,
+              "end_ms": 102000,
+              "text": "我们上周做了两套方案的 PoC 对比。方案 A 是独立部署 3 节点高可用 Elasticsearch 8 集群，加上双写同步中间件和专职运维成本，云厂商报价和人力折算下来首年总预算需要 42 万元。而且跨库一致性很头疼，文档删除或权限变更时容易出现脏数据窗口。"
+            },
+            {
+              "key": "s2_04",
+              "seq": 4,
+              "source_type": "transcript",
+              "speaker": "周远",
+              "start_ms": 102000,
+              "end_ms": 144000,
+              "text": "方案 B 是把现有主库升级为 PostgreSQL 17 + pgvector HNSW 索引 + pg_trgm 三元组词法检索的一体化架构，用倒数排名融合算法 RRF 把向量和词法两路召回合并，平滑常数 k 设为 60。这套方案只需要给 PG 扩容两台高配只读从库加 NVMe SSD，首年硬件与运维预算压降到 11.8 万元，直接省下 71.9%。"
+            },
+            {
+              "key": "s2_05",
+              "seq": 5,
+              "source_type": "transcript",
+              "speaker": "林岚",
+              "start_ms": 144000,
+              "end_ms": 176000,
+              "text": "成本差距太明显了，42 万降到 11.8 万，财务那边绝对好批。大家最关心的是性能天花板：PG 一体化方案能扛住明年上半年的流量吗？"
+            },
+            {
+              "key": "s2_06",
+              "seq": 6,
+              "source_type": "transcript",
+              "speaker": "周远",
+              "start_ms": 176000,
+              "end_ms": 214000,
+              "text": "在 200 万切片、1024 维向量的模拟数据集上我们压过一轮。把 HNSW 的 ef_search 调到 64、词法索引走 pg_trgm GIN 索引并严格先按 user_id 和 meeting_id 过滤后，350 QPS 峰值压力下 P95 检索延迟稳定在 145 到 168 毫秒。我们给 Polaris 定的正式验收红线就是：350 QPS 下 P95 延迟必须控制在 180 毫秒以内。"
+            },
+            {
+              "key": "s2_07",
+              "seq": 7,
+              "source_type": "transcript",
+              "speaker": "孙浩",
+              "start_ms": 214000,
+              "end_ms": 248000,
+              "text": "另外我补充一点工程隐患。之前订单导出复盘会给我们的教训很深刻，重计算任务绝对不能阻塞主请求连接。所以这次文档归档时的 Embedding 向量化切片，我们延续上次的异步批处理规范，每批最多 16 条文本，单次归档向量化超时上限设为 90 秒，并且在等待外部 Embedding API 时必须先释放数据库只读事务。"
+            },
+            {
+              "key": "s2_08",
+              "seq": 8,
+              "source_type": "transcript",
+              "speaker": "陈默",
+              "start_ms": 248000,
+              "end_ms": 280000,
+              "text": "好，这一点非常好，和之前 P1 复盘的治理原则一脉相承。苏晴，产品和客户侧对灰度发布有什么节奏建议？"
+            },
+            {
+              "key": "s2_09",
+              "seq": 9,
+              "source_type": "transcript",
+              "speaker": "苏晴",
+              "start_ms": 280000,
+              "end_ms": 318000,
+              "text": "客户侧非常期待能精准搜到历史会议里的编号和待办，但我们不能一刀切全量切换。建议先挑 15 家文档量最大、反馈最积极的 VIP 客户做首批灰度观察一周，同时准备好一键回退纯向量检索的开关，万一词法索引在大中文长句下有慢查询，十秒内就能切回旧链路。"
+            },
+            {
+              "key": "s2_10",
+              "seq": 10,
+              "source_type": "transcript",
+              "speaker": "孙浩",
+              "start_ms": 318000,
+              "end_ms": 350000,
+              "text": "开关命名我来统一，叫 FF_HYBRID_SEARCH_V2，支持按租户白名单动态下发，不需要重启服务。切开关的时候监控大盘会同步记录新旧两路的耗时曲线和零命中率。"
+            },
+            {
+              "key": "s2_11",
+              "seq": 11,
+              "source_type": "transcript",
+              "speaker": "陈默",
+              "start_ms": 350000,
+              "end_ms": 388000,
+              "text": "我还想确认一下重排模型 Rerank 的安排。原规划文档里提到要不要顺手买两张卡部署一个开源 Rerank 模型做精排？"
+            },
+            {
+              "key": "s2_12",
+              "seq": 12,
+              "source_type": "transcript",
+              "speaker": "林岚",
+              "start_ms": 388000,
+              "end_ms": 424000,
+              "text": "目前阶段先保留可选扩展口子，但在本次预算里暂时只先立项 PG 混合检索这一步，Rerank 是否采购等下个月 AI 助手 V2 评审会结合实测召回率和 GPU 预算再做最终裁决。"
+            },
+            {
+              "key": "s2_13",
+              "seq": 13,
+              "source_type": "transcript",
+              "speaker": "林岚",
+              "start_ms": 424000,
+              "end_ms": 462000,
+              "text": "那今天评审正式敲定三项决策：第一，放弃 42 万元的 Elasticsearch 独立集群方案，采用 PostgreSQL 17 + pgvector + pg_trgm 混合检索与 RRF（k=60），预算核定 11.8 万元；第二，性能验收标准为 350 QPS 下 P95 延迟 ≤ 180ms；第三，通过开关 FF_HYBRID_SEARCH_V2 面向 15 家 VIP 客户灰度发布。"
+            },
+            {
+              "key": "s2_14",
+              "seq": 14,
+              "source_type": "transcript",
+              "speaker": "林岚",
+              "start_ms": 462000,
+              "end_ms": 490000,
+              "text": "下面落实各人待办。我负责在 2026-11-20 前把 11.8 万元 PostgreSQL 升级预算单提交财务审批并同步采购流程。"
+            },
+            {
+              "key": "s2_15",
+              "seq": 15,
+              "source_type": "transcript",
+              "speaker": "苏晴",
+              "start_ms": 490000,
+              "end_ms": 518000,
+              "text": "我在 2026-11-22 之前整理好 15 家 VIP 灰度租户名单、客户沟通话术和灰度回滚预案文档，发群里给大家评审。"
+            },
+            {
+              "key": "s2_16",
+              "seq": 16,
+              "source_type": "transcript",
+              "speaker": "周远",
+              "start_ms": 518000,
+              "end_ms": 548000,
+              "text": "我这边在 2026-11-25 之前完成 Project Polaris 的 pg_trgm GIN 索引压测脚本和 RRF 融合评测，确保 350 QPS 下 P95 稳定在 180ms 以内。"
+            },
+            {
+              "key": "s2_17",
+              "seq": 17,
+              "source_type": "transcript",
+              "speaker": "孙浩",
+              "start_ms": 548000,
+              "end_ms": 580000,
+              "text": "我在 2026-11-28 之前把 FF_HYBRID_SEARCH_V2 灰度开关、租户白名单下发和监控大盘全部接好，保证随时可十秒回滚。"
+            },
+            {
+              "key": "s2_18",
+              "seq": 18,
+              "source_type": "transcript",
+              "speaker": "林岚",
+              "start_ms": 580000,
+              "end_ms": 602000,
+              "text": "好，分工和节点都非常清楚，大家按计划推进，今天会议结束。"
+            }
+          ]
+        },
+        {
+          "key": "mat_med_markdown",
+          "filename": "search_budget_spec.md",
+          "material_type": "markdown",
+          "mime_type": "text/markdown",
+          "segments": [
+            {
+              "key": "s2_m1",
+              "seq": 1,
+              "source_type": "markdown",
+              "heading": "1. Project Polaris 背景与预算对比",
+              "text": "Project Polaris（北极星计划）旨在解决纯向量检索在编号、人名、错误码等精确匹配场景下召回偏低的问题。方案 A（3 节点 Elasticsearch 8 + 双写同步组件）首年总成本 42.0 万元；方案 B（PostgreSQL 17 + pgvector + pg_trgm 扩容两台 NVMe 只读从库）首年总成本 11.8 万元，较方案 A 节省 71.9% 预算，且消除跨库数据同步延迟。"
+            },
+            {
+              "key": "s2_m2",
+              "seq": 2,
+              "source_type": "markdown",
+              "heading": "2. 混合检索与 RRF 融合参数规范",
+              "text": "采用双路并行召回：向量路使用 1024 维余弦 HNSW 索引（ef_search=64）取 Top-20，词法路使用 pg_trgm GIN 索引结合中文/英文关键词匹配取 Top-20。两路结果按 Reciprocal Rank Fusion（RRF）公式 score = 1/(k + rank_vec) + 1/(k + rank_lex) 融合，其中平滑常数 k 固定设为 60，最终按融合分截取 Top-6 进入上下文。"
+            },
+            {
+              "key": "s2_m3",
+              "seq": 3,
+              "source_type": "markdown",
+              "heading": "3. 性能验收 SLA 与向量化批处理约定",
+              "text": "线上性能验收红线：在 200 万切片规模与 350 QPS 并发峰值下，混合检索 P95 延迟必须 ≤ 180ms，错误率低于 0.1%。归档写入链路沿用异步批处理规范：Embedding 批大小 16 条/批，归档超时阈值 90 秒，外部 HTTP 等待期间严格不占用数据库连接池事务。"
+            },
+            {
+              "key": "s2_m4",
+              "seq": 4,
+              "source_type": "markdown",
+              "heading": "4. 灰度开关与回滚机制",
+              "text": "通过动态特性开关 FF_HYBRID_SEARCH_V2 控制混合检索流量，首批仅对 15 家 VIP 租户开启。若监控大盘监测到 P95 延迟持续 3 分钟超过 220ms 或空召回率异常升高，运维可在 10 秒内关闭开关无损切回纯向量检索。"
+            }
+          ]
+        }
+      ],
+      "archived_minutes": {
+        "summary": "本次评审会正式确立 Project Polaris（北极星计划）采用 PostgreSQL 17 + pgvector + pg_trgm 混合检索与 RRF（k=60）一体化方案，放弃 42 万元 Elasticsearch 集群并将预算控制在 11.8 万元（节省 71.9%），明确 350 QPS 下 P95 ≤ 180ms 验收红线，通过 FF_HYBRID_SEARCH_V2 开关面向 15 家 VIP 客户首批灰度。",
+        "key_decisions": [
+          {
+            "id": "dec_m1",
+            "text": "放弃 42 万元 Elasticsearch 独立集群，采用 PostgreSQL 17 + pgvector + pg_trgm 混合检索与 RRF（k=60），首年预算定为 11.8 万元。",
+            "segment_keys": ["s2_03", "s2_04", "s2_13"]
+          },
+          {
+            "id": "dec_m2",
+            "text": "确定 Project Polaris 性能验收红线为 350 QPS 峰值下 P95 检索延迟 ≤ 180ms，归档向量化沿用每批 16 条与 90 秒超时规范。",
+            "segment_keys": ["s2_06", "s2_07", "s2_m3"]
+          },
+          {
+            "id": "dec_m3",
+            "text": "使用动态开关 FF_HYBRID_SEARCH_V2 面向 15 家 VIP 客户首批灰度，支持 10 秒内一键回退纯向量检索；Rerank 模型延至下月 V2 评审再议。",
+            "segment_keys": ["s2_09", "s2_10", "s2_12"]
+          }
+        ],
+        "sections": [
+          {
+            "id": "sec_m1",
+            "title": "检索架构选型与预算核定",
+            "overview": "PG 一体化混合检索较 ES 方案节省 71.9% 预算并规避跨库同步一致性风险。",
+            "detail": "- 现状痛点：纯向量检索对工单号、缩写、错误码和人名召回不足。\n- 对比决策：放弃 42 万元 3 节点 Elasticsearch 集群，采用 PostgreSQL 17 + `pgvector` HNSW + `pg_trgm` GIN 混合检索，搭配 RRF（平滑常数 `k=60`），首年预算压降至 11.8 万元。",
+            "segment_keys": ["s2_02", "s2_03", "s2_04"]
+          },
+          {
+            "id": "sec_m2",
+            "title": "性能指标与异步向量化规范",
+            "overview": "设定 350 QPS 下 P95 ≤ 180ms 指标，延续异步批处理与连接池防阻塞原则。",
+            "detail": "- 200 万切片压测目标：350 QPS 峰值下 P95 ≤ 180ms（预压实测 145~168ms）。\n- 归档写入规范：每批 16 条向量化、超时 90 秒，外部 API 等待期间先释放数据库读事务。",
+            "segment_keys": ["s2_06", "s2_07", "s2_m3"]
+          },
+          {
+            "id": "sec_m3",
+            "title": "灰度发布策略与 Rerank 安排",
+            "overview": "通过 FF_HYBRID_SEARCH_V2 对 15 家 VIP 租户先行灰度，Rerank 留待 V2 评审裁决。",
+            "detail": "- 开关 `FF_HYBRID_SEARCH_V2` 按白名单对 15 家 VIP 客户灰度一周，异常可在 10 秒内切回纯向量。\n- Rerank 精排模型先预留接口扩展位，下月 AI 助手 V2 评审再结合实测数据与 GPU 成本决策。",
+            "segment_keys": ["s2_09", "s2_10", "s2_12"]
+          },
+          {
+            "id": "sec_m4",
+            "title": "落地分工与时间节点",
+            "overview": "明确预算报批、灰度名单、索引压测与监控开关四项任务排期。",
+            "detail": "- 林岚（2026-11-20 前）：提交 11.8 万元预算单审批。\n- 苏晴（2026-11-22 前）：整理 15 家 VIP 灰度名单与回滚预案。\n- 周远（2026-11-25 前）：完成 `pg_trgm` GIN 索引压测脚本。\n- 孙浩（2026-11-28 前）：上线 `FF_HYBRID_SEARCH_V2` 开关与监控大盘。",
+            "segment_keys": ["s2_14", "s2_15", "s2_16", "s2_17"]
+          }
+        ],
+        "action_items": [
+          {
+            "id": "act_m1",
+            "title": "完成 Project Polaris 的 pg_trgm GIN 索引压测脚本，验证 350 QPS 下 P95 ≤ 180ms",
+            "assignee": "周远",
+            "due_date": "2026-11-25",
+            "status": "pending",
+            "segment_keys": ["s2_16"]
+          },
+          {
+            "id": "act_m2",
+            "title": "整理 15 家 VIP 灰度租户名单与回滚预案文档",
+            "assignee": "苏晴",
+            "due_date": "2026-11-22",
+            "status": "pending",
+            "segment_keys": ["s2_15"]
+          },
+          {
+            "id": "act_m3",
+            "title": "提交 11.8 万元 PostgreSQL 升级预算单至财务审批",
+            "assignee": "林岚",
+            "due_date": "2026-11-20",
+            "status": "done",
+            "segment_keys": ["s2_14"]
+          },
+          {
+            "id": "act_m4",
+            "title": "接入 FF_HYBRID_SEARCH_V2 灰度开关与监控大盘",
+            "assignee": "孙浩",
+            "due_date": "2026-11-28",
+            "status": "pending",
+            "segment_keys": ["s2_17"]
+          }
+        ]
+      }
+    },
+    {
+      "key": "mtg_long",
+      "include_in_graph_eval": true,
+      "size_tier": "long",
+      "title": "星图 AI 助手 V2 交付与风控验收评审会",
+      "start_time": "2026-12-02T09:30:00+08:00",
+      "end_time": "2026-12-02T11:30:00+08:00",
+      "host": "陈默",
+      "participants": "陈默、林岚、苏晴、周远、赵凯、吴敏",
+      "agenda": "1. 评审 AI 助手 V2 Agentic RAG 架构、Rerank 决策与问答门控阈值；2. 评审私有化双活容灾方案与合规脱敏要求；3. 审定纪要自检与局部修订架构；4. 明确 12 月中旬发版前各项交付待办。",
+      "materials": [
+        {
+          "key": "mat_long_transcript",
+          "filename": "ai_assistant_v2_review.mp4",
+          "material_type": "video",
+          "mime_type": "video/mp4",
+          "segments": [
+            {
+              "key": "s3_01",
+              "seq": 1,
+              "source_type": "transcript",
+              "speaker": "陈默",
+              "start_ms": 0,
+              "end_ms": 34000,
+              "text": "各位早上好，今天召开星图 AI 助手 V2 交付与风控验收评审会。上个月北极星计划把底层混合检索跑起来之后，这周我们要把 V2 版本的完整能力边界、风控红线、私有化容灾以及十二月中旬发版前的最后一批交付任务全部锁死。"
+            },
+            {
+              "key": "s3_02",
+              "seq": 2,
+              "source_type": "transcript",
+              "speaker": "周远",
+              "start_ms": 34000,
+              "end_ms": 72000,
+              "text": "我先汇报检索和对话编排的实测进展。目前基于皮鸡维克特和 pg_trgm 的双路混合检索已经在 15 家 VIP 客户跑满十天了，整体非常稳。之前大家关心要不要在 V2 顺手上线开源 Rerank 重排模型，我们拉了详细账单和评测对比，结论很明确：V2 阶段不急着上 Rerank。"
+            },
+            {
+              "key": "s3_03",
+              "seq": 3,
+              "source_type": "transcript",
+              "speaker": "林岚",
+              "start_ms": 72000,
+              "end_ms": 110000,
+              "text": "具体数据展开说一下吧，财务和老板都在问 Rerank 为什么先不做。"
+            },
+            {
+              "key": "s3_04",
+              "seq": 4,
+              "source_type": "transcript",
+              "speaker": "周远",
+              "start_ms": 110000,
+              "end_ms": 156000,
+              "text": "有两个硬原因。第一是成本，支撑 350 QPS 的 Rerank GPU 实例每个月租金要 2.4 万元，一年接近 29 万，直接超出我们北极星计划的 11.8 万元年度预算两倍多；第二是边际收益，在混合检索加 RRF 之后，前 6 命中率已经从纯向量的 64% 提到了 89%，叠上 Rerank 只多涨了 2.5 个百分点，却把单次检索延迟额外增加了 95 毫秒。所以我们建议把 Rerank 延后到 V2.1 按大客户增值包评估。"
+            },
+            {
+              "key": "s3_05",
+              "seq": 5,
+              "source_type": "transcript",
+              "speaker": "陈默",
+              "start_ms": 156000,
+              "end_ms": 196000,
+              "text": "这笔账算得很清楚，我赞同把 Rerank 延后到 V2.1。那 V2 版本把主要研发精力押在哪些真正拉体感的能力上？"
+            },
+            {
+              "key": "s3_06",
+              "seq": 6,
+              "source_type": "transcript",
+              "speaker": "周远",
+              "start_ms": 196000,
+              "end_ms": 244000,
+              "text": "我们用浪格拉夫重构了对话链路，重点落三件事：第一是结构化与非结构化双轨路由，查待办列表、按负责人统计直接走 SQL Tool 查 action_items 表，查整场会议全貌走 get_meeting_minutes，普通细节问答走混合检索；第二是条件式多轮改写，只在有历史对话且出现代词省略时改写查询词，首轮提问零额外耗时；第三是邻域窗口扩展，命中逐字稿片段时自动向前后补齐相邻片段。"
+            },
+            {
+              "key": "s3_07",
+              "seq": 7,
+              "source_type": "transcript",
+              "speaker": "苏晴",
+              "start_ms": 244000,
+              "end_ms": 286000,
+              "text": "待办走 SQL Tool 太关键了。上周灰度客户反馈说，问助手“周远名下还有几条未完成待办”，旧版纯向量检索漏掉了一半，还把已经完成的任务混在一起数，客户对 AI 信任度一下子就降了。走结构化表查询就能保证百分之百准确。"
+            },
+            {
+              "key": "s3_08",
+              "seq": 8,
+              "source_type": "transcript",
+              "speaker": "周远",
+              "start_ms": 286000,
+              "end_ms": 332000,
+              "text": "接下来重点讨论风控和门控阈值。很多客户会顺手问一些“你好你能干嘛”之类的闲聊，或者问知识库里压根没有的外部问题。旧版遇到“你好”也要发一次 Embedding 请求再搜 6 段会议记录塞进 Prompt，既慢又贵。我们在 V2 增加前置门控和相关性阈值拦截，最终决定把问答门控的最低相似度阈值定为 0.32，低于该值且词法无精确命中时直接走拒答分支，不调用生成模型瞎编。"
+            },
+            {
+              "key": "s3_09",
+              "seq": 9,
+              "source_type": "transcript",
+              "speaker": "陈默",
+              "start_ms": 332000,
+              "end_ms": 374000,
+              "text": "0.32 听起来是不是稍微有点偏松？我记得之前别的产品线一般都设 0.45 或者 0.50，设 0.32 会不会把不相关的噪音放进来？另外，我们顺便也核对一下多租户并发限流，确保对话接口的速率限制不会和导出服务的网关策略互相冲突，尤其在早高峰十点钟集中开完晨会归档的时候，很多团队会同时在助手里提问，网关需要把流式 SSE 连接超时和普通短接口区分开配置。"
+            },
+            {
+              "key": "s3_10",
+              "seq": 10,
+              "source_type": "transcript",
+              "speaker": "周远",
+              "start_ms": 374000,
+              "end_ms": 420000,
+              "text": "关于为什么不设 0.45 而是定在 0.32，我把内部实测分布同步一下：当用户用简短缩写比如 SLA、RPO 或者内部项目代号提问时，由于字数极短，纯向量余弦相似度得分普遍落在 0.33 到 0.39 之间。如果阈值一刀切设到 0.45，会把 28% 的真实有效问题直接误杀成拒答；而定在 0.32 再叠加词法命中兜底，误杀率可以压到 3% 以下，同时无关问题的拦截率依然保持在 94%。"
+            },
+            {
+              "key": "s3_11",
+              "seq": 11,
+              "source_type": "transcript",
+              "speaker": "苏晴",
+              "start_ms": 420000,
+              "end_ms": 462000,
+              "text": "这个实测依据很有说服力，误杀有效提问比偶发召回偏松更伤体验。配合门控拦截，我会在发版前写好统一的拒答话术规范，明确告诉用户“当前所选会议资料中未找到相关信息”，并引导用户检查是否漏选了目标会议或尚未归档。"
+            },
+            {
+              "key": "s3_12",
+              "seq": 12,
+              "source_type": "transcript",
+              "speaker": "陈默",
+              "start_ms": 462000,
+              "end_ms": 502000,
+              "text": "好，0.32 门控阈值和闲聊直答分支正式确认。接下来看第二个大议题：纪要生成和人机协同修订这块在 V2 有什么收口事项？"
+            },
+            {
+              "key": "s3_13",
+              "seq": 13,
+              "source_type": "transcript",
+              "speaker": "林岚",
+              "start_ms": 502000,
+              "end_ms": 548000,
+              "text": "纪要这边我们已经落地了基于浪格拉夫和切克波音特的人机协同局部修订，草稿审阅态持久化在 Postgres 里，服务端重启也不会丢。不过最近观测到一个明显的成本与耗时痛点：当纪要初稿触发 Critic 自检重写时，现在还是整篇重新吐一遍完整 JSON，哪怕只有一条待办漏了引用，也要把七八个完好的分块重打一遍，白白烧掉三四千输出 Token，而且偶尔还会把原本没报错的分块措辞改漂移。"
+            },
+            {
+              "key": "s3_14",
+              "seq": 14,
+              "source_type": "transcript",
+              "speaker": "周远",
+              "start_ms": 548000,
+              "end_ms": 592000,
+              "text": "对，这个问题其实很好解。我们已经给 HITL 局部修订写好了确定性的 patch_engine，完全可以让 Critic 重试轮次直接复用 patch_engine 只输出受影响条目的增量 Patch。同时把占九成长度的原始逐字稿材料前置对齐，触发模型侧自动 Prefix Cache，再把底层 httpx 连接池复用起来，长会议生成和重试耗时都能降一大截。"
+            },
+            {
+              "key": "s3_15",
+              "seq": 15,
+              "source_type": "transcript",
+              "speaker": "林岚",
+              "start_ms": 592000,
+              "end_ms": 626000,
+              "text": "这个优化思路我完全认可，先跑完我们固定的 Eval 基线测出精确基线数据，然后紧跟着就把 Agentic RAG 和纪要 Graph 这三项性能优化依次落地并复测对比。"
+            },
+            {
+              "key": "s3_16",
+              "seq": 16,
+              "source_type": "transcript",
+              "speaker": "陈默",
+              "start_ms": 626000,
+              "end_ms": 668000,
+              "text": "现在进入第三个大议题：两家金融和制造行业的企业版大客户在签 V2 私有化合同时，提出了明确的高可用和风控合规要求。赵凯、吴敏，你们两位分别汇报一下技术方案和限制条件。"
+            },
+            {
+              "key": "s3_17",
+              "seq": 17,
+              "source_type": "transcript",
+              "speaker": "赵凯",
+              "start_ms": 668000,
+              "end_ms": 714000,
+              "text": "先说私有化高可用。金融客户在招标条款里硬性要求私有化交付必须支持同城双机房双活容灾切换，故障切换时间 RTO 不超过 15 分钟，核心纪要与待办数据 RPO 接近于零。常规主从异步复制无法满足 RPO 要求，而直接开跨机房全同步复制又会把主库拖死，需要针对 PostgreSQL 复制模式做专门调优。"
+            },
+            {
+              "key": "s3_18",
+              "seq": 18,
+              "source_type": "transcript",
+              "speaker": "林岚",
+              "start_ms": 714000,
+              "end_ms": 756000,
+              "text": "具体延迟差多少？我们在客户端机房的专线往返大概是 4 到 6 毫秒，如果每个归档写入和 Checkpointer 状态更新都要等备库落盘确认，前端保存草稿和局部修订按钮会不会明显卡顿？尤其客户那边单场两小时的评审会转写完常常有几百条片段，批量写入数据库时事务吞吐也很敏感。"
+            },
+            {
+              "key": "s3_19",
+              "seq": 19,
+              "source_type": "transcript",
+              "speaker": "赵凯",
+              "start_ms": 756000,
+              "end_ms": 804000,
+              "text": "我压测过同城双机房专线环境。要稳定达成 RTO 不超 15 分钟的双活切换且不把业务拖垮，实现前提是必须关闭跨区同步写日志的强制 fsync 等待，改为半同步复制模式 synchronous_commit=remote_write，也就是备库收到 WAL 写入操作系统页缓存即返回确认；否则如果强开 synchronous_commit=on 等备库物理刷盘，单次事务写入延迟会飙升到 120ms，大批量切片归档时会直接触发接口超时。"
+            },
+            {
+              "key": "s3_20",
+              "seq": 20,
+              "source_type": "transcript",
+              "speaker": "陈默",
+              "start_ms": 804000,
+              "end_ms": 842000,
+              "text": "明白，这个前提条件一定要写进私有化部署验收手册里，让客户运维提前知情并签字确认。吴敏，安全与合规脱敏这边怎么落？"
+            },
+            {
+              "key": "s3_21",
+              "seq": 21,
+              "source_type": "transcript",
+              "speaker": "吴敏",
+              "start_ms": 842000,
+              "end_ms": 886000,
+              "text": "安全风控我梳理了三条必须卡死的红线。第一，所有 AI 对话、纪要生成与修订的审计日志数据保留期统一设为 90 天，到期后由定时任务自动归档清理，既满足合规审计追溯又避免日志表无限膨胀；第二，写入审计日志与运行观测表之前，必须通过正则脱敏过滤器自动掩码手机号和企业邮箱，防止敏感 PII 泄露到排查看板。"
+            },
+            {
+              "key": "s3_22",
+              "seq": 22,
+              "source_type": "transcript",
+              "speaker": "吴敏",
+              "start_ms": 886000,
+              "end_ms": 926000,
+              "text": "第三，前端渲染 AI 生成的 Markdown 回答和纪要内容时，必须继续禁用远程图片外链标签，防止通过构造隐藏图片 URL 把对话上下文静默回传到第三方域名；同时上传接口严格执行流式体积熔断，音视频不超 200MB、Markdown 不超 10MB。"
+            },
+            {
+              "key": "s3_23",
+              "seq": 23,
+              "source_type": "transcript",
+              "speaker": "陈默",
+              "start_ms": 926000,
+              "end_ms": 968000,
+              "text": "非常好，安全底线一个都不能松。那我来汇总今天会议敲定的四大正式决定：一，Rerank 重排模型因月成本 2.4 万元偏高且边际收益有限，延后至 V2.1，V2 聚焦双轨 Tool 路由、条件多轮改写与邻域窗口扩展；二，问答门控最低相似度阈值定为 0.32 并叠加闲聊直答分支；三，私有化双活容灾（RTO ≤ 15 分钟）以半同步复制 synchronous_commit=remote_write 为前提；四，审计日志保留 90 天并强制执行手机号/邮箱正则脱敏。"
+            },
+            {
+              "key": "s3_24",
+              "seq": 24,
+              "source_type": "transcript",
+              "speaker": "周远",
+              "start_ms": 968000,
+              "end_ms": 1002000,
+              "text": "任务认领方面，我负责在 2026-12-08 之前实现 0.32 相似度门控、词法兜底判断以及闲聊快速直答分支，同时把待办 SQL Tool 和整场纪要 Tool 接进对话图。"
+            },
+            {
+              "key": "s3_25",
+              "seq": 25,
+              "source_type": "transcript",
+              "speaker": "苏晴",
+              "start_ms": 1002000,
+              "end_ms": 1032000,
+              "text": "我负责在 2026-12-10 之前编写 V2 客户发版公告、拒答话术规范以及给客服团队的新特性培训手册。"
+            },
+            {
+              "key": "s3_26",
+              "seq": 26,
+              "source_type": "transcript",
+              "speaker": "吴敏",
+              "start_ms": 1032000,
+              "end_ms": 1064000,
+              "text": "合规脱敏这边我已经在推进了，我会在 2026-12-11 之前完成审计日志手机号与邮箱正则脱敏自检以及 90 天定时清理脚本验证。"
+            },
+            {
+              "key": "s3_27",
+              "seq": 27,
+              "source_type": "transcript",
+              "speaker": "赵凯",
+              "start_ms": 1064000,
+              "end_ms": 1098000,
+              "text": "双活环境交给我，我在 2026-12-12 之前配置好私有化双活半同步复制 synchronous_commit=remote_write 验证环境，模拟主节点断电演练一次完整的 15 分钟内 RTO 切换。"
+            },
+            {
+              "key": "s3_28",
+              "seq": 28,
+              "source_type": "transcript",
+              "speaker": "陈默",
+              "start_ms": 1098000,
+              "end_ms": 1126000,
+              "text": "节奏非常扎实，下周五我们再做一次发版前联合走查。辛苦大家，散会！"
+            }
+          ]
+        },
+        {
+          "key": "mat_long_markdown",
+          "filename": "v2_risk_checklist.md",
+          "material_type": "markdown",
+          "mime_type": "text/markdown",
+          "segments": [
+            {
+              "key": "s3_m1",
+              "seq": 1,
+              "source_type": "markdown",
+              "heading": "1. V2 检索与问答能力边界",
+              "text": "V2 版本正式落地 Agentic RAG 三大核心能力：双轨 Tool 路由（search_knowledge / get_meeting_minutes / query_action_items）、条件式多轮指代改写（首轮零开销）以及逐字稿邻域窗口扩展。Rerank 重排模型因 GPU 实例月租 2.4 万元超出当前预算且仅带来 2.5% 召回边际提升，正式延后至 V2.1 阶段。"
+            },
+            {
+              "key": "s3_m2",
+              "seq": 2,
+              "source_type": "markdown",
+              "heading": "2. 问答门控与拒答防幻觉标准",
+              "text": "闲聊与能力咨询类提问由前置门控直接快速回复，不再触发 Embedding 与向量库查询。知识库检索类问题设定最低相似度阈值 0.32（兼顾 SLA/RPO 等短缩写 0.33~0.39 得分分布，避免 0.45 阈值造成的 28% 有效题误杀）；低于 0.32 且词法无精确命中时直接拒答并引导用户核对会议范围。"
+            },
+            {
+              "key": "s3_m3",
+              "seq": 3,
+              "source_type": "markdown",
+              "heading": "3. 私有化双活容灾验收条件",
+              "text": "面向金融与制造行业大客户的私有化部署需满足同城双活 RTO ≤ 15 分钟。数据库层强制配置半同步复制 synchronous_commit=remote_write，禁止在跨机房链路开启全同步物理刷盘（synchronous_commit=on），避免单事务写入延迟飙升至 120ms 引发批量归档超时。"
+            },
+            {
+              "key": "s3_m4",
+              "seq": 4,
+              "source_type": "markdown",
+              "heading": "4. 审计日志与 PII 脱敏合规清单",
+              "text": "系统所有对话、纪要生成与修订审计日志统一保留 90 天，超期自动清理；入库前强制执行中国大陆手机号与企业邮箱正则脱敏。前端 Markdown 渲染禁止加载远程外链图片标签，上传体积上限保持音视频 200MB、Markdown 10MB。"
+            },
+            {
+              "key": "s3_m5",
+              "seq": 5,
+              "source_type": "markdown",
+              "heading": "5. 纪要 Agent 性能优化预研备忘",
+              "text": "针对长会议纪要生成触发 Critic 重试耗时过高的问题，下一迭代计划实施三项底层优化：重试阶段复用 patch_engine 局部增量修复替代整篇重写、对齐 Prefix Prompt Cache 共享前缀并采用紧凑 JSON、以及在 LLMProvider 层复用 httpx.AsyncClient 连接池。"
+            }
+          ]
+        }
+      ],
+      "archived_minutes": {
+        "summary": "本次评审会锁定了星图 AI 助手 V2 的交付范围与风控验收标准：延后月租 2.4 万元的 Rerank 模型至 V2.1，聚焦双轨 Tool 路由、条件多轮改写、邻域窗口扩展与 0.32 相似度门控；明确私有化双活容灾（RTO ≤ 15 分钟）以半同步复制 synchronous_commit=remote_write 为前提；确立审计日志 90 天保留与手机号/邮箱正则脱敏红线，并敲定发版前 4 项关键待办。",
+        "key_decisions": [
+          {
+            "id": "dec_l1",
+            "text": "Rerank 重排模型因 GPU 月租 2.4 万元且边际收益仅 2.5%，延后至 V2.1；V2 聚焦双轨 Tool 路由、条件多轮改写与邻域窗口扩展。",
+            "segment_keys": ["s3_04", "s3_06", "s3_23"]
+          },
+          {
+            "id": "dec_l2",
+            "text": "问答门控最低相似度阈值定为 0.32 并叠加闲聊直答分支，避免 0.45 阈值误杀 28% 短缩写有效提问。",
+            "segment_keys": ["s3_08", "s3_10", "s3_23"]
+          },
+          {
+            "id": "dec_l3",
+            "text": "私有化同城双活容灾（RTO ≤ 15 分钟）以半同步复制 synchronous_commit=remote_write 为前提，规避 120ms 写入延迟风险。",
+            "segment_keys": ["s3_17", "s3_19", "s3_23"]
+          },
+          {
+            "id": "dec_l4",
+            "text": "审计日志统一保留 90 天并强制执行手机号与企业邮箱正则脱敏，前端继续禁用 Markdown 远程图片标签。",
+            "segment_keys": ["s3_21", "s3_22", "s3_23"]
+          }
+        ],
+        "sections": [
+          {
+            "id": "sec_l1",
+            "title": "Agentic RAG 架构路线与 Rerank 裁决",
+            "overview": "Rerank 延后至 V2.1，V2 集中交付双轨 Tool 路由、条件多轮改写与邻域窗口扩展。",
+            "detail": "- 混合检索 + RRF 在 15 家 VIP 客户中已将前 6 命中率从 64% 提至 89%；Rerank GPU 实例月成本 2.4 万元且延迟增加 95ms，决定延后至 V2.1。\n- 基于 LangGraph 落地双轨路由（待办走 SQL Tool、整场纪要走专用 Tool、细节问答走混合检索）、条件式多轮改写和邻域窗口扩展。",
+            "segment_keys": ["s3_02", "s3_04", "s3_06"]
+          },
+          {
+            "id": "sec_l2",
+            "title": "问答门控阈值与拒答策略",
+            "overview": "以 0.32 作为最低相似度门控并增加闲聊直答，兼顾短缩写召回与无关拦截。",
+            "detail": "- 闲聊与能力询问由前置门控直接回复，消除无谓 Embedding 与检索开销。\n- 最低相似度定为 0.32：内部实测 `SLA`、`RPO` 等短缩写向量得分位于 0.33~0.39，设为 0.45 会误杀 28% 有效问题；0.32 结合词法兜底可将误杀率压至 3% 以下。",
+            "segment_keys": ["s3_08", "s3_10", "s3_11"]
+          },
+          {
+            "id": "sec_l3",
+            "title": "私有化双活容灾与复制参数前提",
+            "overview": "要求 RTO ≤ 15 分钟，前提是配置半同步复制 synchronous_commit=remote_write。",
+            "detail": "- 金融与制造大客户要求私有化同城双活 RTO ≤ 15 分钟、RPO 接近于零。\n- 必须配置 `synchronous_commit=remote_write`（写备库页缓存即确认），禁止跨机房开启强制物理刷盘 `synchronous_commit=on`，否则事务延迟将飙升至 120ms 触发批量归档超时。",
+            "segment_keys": ["s3_17", "s3_19", "s3_m3"]
+          },
+          {
+            "id": "sec_l4",
+            "title": "审计合规与纪要性能优化方向",
+            "overview": "明确 90 天审计日志脱敏红线，并规划纪要重试 Patch 化与 Prefix Cache 提速。",
+            "detail": "- 审计日志保留 90 天，入库前强制正则脱敏手机号与企业邮箱；前端禁用外链图片标签。\n- 纪要 Agent 下一轮将围绕 Critic 重试复用 `patch_engine`、Prefix Prompt Cache 对齐及 `httpx.AsyncClient` 连接池复用展开优化，先完成 Eval 基线实测。",
+            "segment_keys": ["s3_13", "s3_14", "s3_21"]
+          },
+          {
+            "id": "sec_l5",
+            "title": "V2 发版前任务分工",
+            "overview": "明确门控开发、发版公告、脱敏自检与双活演练四项交付节点。",
+            "detail": "- 周远（2026-12-08 前）：落地 0.32 门控、闲聊直答与对话 Tool 接入。\n- 苏晴（2026-12-10 前）：产出 V2 发版公告与拒答话术规范。\n- 吴敏（2026-12-11 前）：完成审计日志脱敏自检与 90 天清理脚本验证。\n- 赵凯（2026-12-12 前）：搭建 `synchronous_commit=remote_write` 双活验证环境并演练 RTO 切换。",
+            "segment_keys": ["s3_24", "s3_25", "s3_26", "s3_27"]
+          }
+        ],
+        "action_items": [
+          {
+            "id": "act_l1",
+            "title": "实现 0.32 相似度门控、闲聊快速直答分支及待办/纪要 Tool 接入",
+            "assignee": "周远",
+            "due_date": "2026-12-08",
+            "status": "pending",
+            "segment_keys": ["s3_24"]
+          },
+          {
+            "id": "act_l2",
+            "title": "编写 V2 客户发版公告与拒答话术规范",
+            "assignee": "苏晴",
+            "due_date": "2026-12-10",
+            "status": "pending",
+            "segment_keys": ["s3_25"]
+          },
+          {
+            "id": "act_l3",
+            "title": "配置私有化双活半同步复制 synchronous_commit=remote_write 验证环境并演练 RTO 切换",
+            "assignee": "赵凯",
+            "due_date": "2026-12-12",
+            "status": "pending",
+            "segment_keys": ["s3_27"]
+          },
+          {
+            "id": "act_l4",
+            "title": "完成审计日志手机号与邮箱正则脱敏自检及 90 天定时清理验证",
+            "assignee": "吴敏",
+            "due_date": "2026-12-11",
+            "status": "done",
+            "segment_keys": ["s3_26"]
+          }
+        ]
+      }
+    },
+    {
+      "key": "mtg_ops_tickets",
+      "include_in_graph_eval": false,
+      "size_tier": "background",
+      "title": "大客户运维值班与线上工单周例会",
+      "start_time": "2026-11-24T16:00:00+08:00",
+      "end_time": "2026-11-24T17:15:00+08:00",
+      "host": "赵凯",
+      "participants": "赵凯、孙浩、吴敏、许宁、韩旭",
+      "agenda": "1. 复盘上周客户值班工单、紧急补丁与熔断演练；2. 对齐网关配置、缓存失效与对账接口运维规范。",
+      "materials": [
+        {
+          "key": "mat_ops_transcript",
+          "filename": "ops_weekly_1124.mp3",
+          "material_type": "audio",
+          "mime_type": "audio/mpeg",
+          "segments": [
+            {
+              "key": "s4_01",
+              "seq": 1,
+              "source_type": "transcript",
+              "speaker": "赵凯",
+              "start_ms": 0,
+              "end_ms": 35000,
+              "text": "大家好，开始本周大客户运维值班与工单周例会。上周整体 SLA 保持在 99.96%，但在账务对账、报表缓存和紧急热修上有几起细粒度工单和演练记录，我们按工单流水逐条过一遍，把根因、配置参数和演练要求留底。"
+            },
+            {
+              "key": "s4_02",
+              "seq": 2,
+              "source_type": "transcript",
+              "speaker": "许宁",
+              "start_ms": 35000,
+              "end_ms": 74000,
+              "text": "先汇报上周工单流水。周一收到华南零售客户工单 INC-88401，反馈大盘刷新慢，排查发现是租户报表维度表统计信息过期，执行 ANALYZE 后恢复；周二收到华北能源客户工单 INC-88412，偶发 SSO 令牌刷新 401，系时钟偏移 9 秒触发，校准 NTP 后解决。"
+            },
+            {
+              "key": "s4_03",
+              "seq": 3,
+              "source_type": "transcript",
+              "speaker": "许宁",
+              "start_ms": 74000,
+              "end_ms": 115000,
+              "text": "周三晚间重点处理了工单 INC-88419，根因是上游消息队列消费组在分片再平衡期间重复投递了同一笔结算批次，导致下游幂等键漏判产生双倍扣减；临时规避措施是先暂停消费者自动重平衡开关并手工执行补偿脚本回冲重复流水。"
+            },
+            {
+              "key": "s4_04",
+              "seq": 4,
+              "source_type": "transcript",
+              "speaker": "韩旭",
+              "start_ms": 115000,
+              "end_ms": 156000,
+              "text": "我补一下周四的另一批工单记录。工单 INC-88425 是导出压缩包中文文件名在旧版 Safari 下乱码，调整 Content-Disposition 编码头修复；工单 INC-88431 是定时推送邮件附件超 20MB 被企业邮局退信，改为发送签名下载链接解决；工单 INC-88438 是 Webhook 回调超时未指数退避，已调大重试间隔。"
+            },
+            {
+              "key": "s4_05",
+              "seq": 5,
+              "source_type": "transcript",
+              "speaker": "孙浩",
+              "start_ms": 156000,
+              "end_ms": 198000,
+              "text": "接着同步本周发布过的几个紧急热修包。hotfix-20261121-r1 修了多租户主题色缓存串页；hotfix-20261123-r2 修了批量导入 Excel 日期解析丢失时区；hotfix-20261125-r3 修了 PDF 截图导出中文字体缺字问题。"
+            },
+            {
+              "key": "s4_06",
+              "seq": 6,
+              "source_type": "transcript",
+              "speaker": "孙浩",
+              "start_ms": 198000,
+              "end_ms": 240000,
+              "text": "还有周五凌晨紧急发出的 hotfix-20261127-r4，专门修复了海岳物流客户在跨月切换零点触发的看板分页游标越界白屏缺陷，上线后已回访客户确认监控曲线归零；另外 hotfix-20261128-r5 仅做日志级别降噪，不涉及业务逻辑。"
+            },
+            {
+              "key": "s4_07",
+              "seq": 7,
+              "source_type": "transcript",
+              "speaker": "赵凯",
+              "start_ms": 240000,
+              "end_ms": 286000,
+              "text": "下面进入第二个议题：针对下个月大促前的风控熔断演练方案 B，我们必须把演练前的准备动作彻底对齐。大家先确认演练脚本是不是已经在预发集群跑通了？"
+            },
+            {
+              "key": "s4_08",
+              "seq": 8,
+              "source_type": "transcript",
+              "speaker": "韩旭",
+              "start_ms": 286000,
+              "end_ms": 332000,
+              "text": "脚本昨天已经全量回归过了，监控大盘也新建了独立的演练视图，包含 QPS、错误率、连接池水位和下游超时分布四个核心面板，方便值班同学实时盯盘并截图留证。另外我们把压测发压机的地域分布也做了隔离，所有合成流量都会统一打上专用染色请求头，确保后端链路追踪系统和业务统计报表能自动过滤掉演练期间的模拟请求，不污染客户真实的日活与转化率指标。"
+            },
+            {
+              "key": "s4_09",
+              "seq": 9,
+              "source_type": "transcript",
+              "speaker": "吴敏",
+              "start_ms": 332000,
+              "end_ms": 398000,
+              "text": "审批流与告警静音白名单这边我已经走完安全与业务双签字，窗口选在周六凌晨两点到四点，演练期间仅将测试探针静音，核心生产拨测依然保持开启，一旦误伤线上非演练租户会立即拉响红灯告警并触发一键止血回滚。"
+            },
+            {
+              "key": "s4_11",
+              "seq": 10,
+              "source_type": "transcript",
+              "speaker": "赵凯",
+              "start_ms": 424000,
+              "end_ms": 470000,
+              "text": "补充一下刚才那套演练动作最硬的两条前置红线：第一，注入的压测故障流量比例必须严格控制在 12.5% 以内，绝对不能拉高；第二，演练启动前半小时必须通知华东二区值班同学手动关闭自动弹性扩容，否则假延迟会把几十台备机全拉起来造成云账单飙升。"
+            },
+            {
+              "key": "s4_12",
+              "seq": 11,
+              "source_type": "transcript",
+              "speaker": "孙浩",
+              "start_ms": 470000,
+              "end_ms": 514000,
+              "text": "明白，这两条前置要求我会标红写进值班检查单。另外顺便过一下网关和缓存侧的几个常规配置项，方便运维同事核对环境变量。"
+            },
+            {
+              "key": "s4_13",
+              "seq": 12,
+              "source_type": "transcript",
+              "speaker": "孙浩",
+              "start_ms": 514000,
+              "end_ms": 558000,
+              "text": "缓存配置里，普通报表元数据保留 XTU_CACHE_TTL_SEC_V1 为 60 秒，权限树缓存 XTU_CACHE_TTL_SEC_V2 为 300 秒；而新加的跨租户聚合指标缓存键 XTU_CACHE_TTL_SEC_V3 会上统一拍板定为 435 秒，原因是既要错开 5 分钟整点定时任务避免缓存雪崩，又要保证客户看到的延迟不超过 8 分钟。"
+            },
+            {
+              "key": "s4_14",
+              "seq": 13,
+              "source_type": "transcript",
+              "speaker": "吴敏",
+              "start_ms": 558000,
+              "end_ms": 604000,
+              "text": "最后同步一下财务内部对账接口 /internal/v3/billing/reconcile-ledger 的访问策略：网关限流阈值固定为每秒 25 次请求，且只放行来自 10.68.40.0/24 这个财务专线白名单网段的调用，其他内网服务一律拒绝返回 403。"
+            },
+            {
+              "key": "s4_15",
+              "seq": 14,
+              "source_type": "transcript",
+              "speaker": "赵凯",
+              "start_ms": 604000,
+              "end_ms": 648000,
+              "text": "另外再交代一下核心库冷备恢复演练方案 Delta 的整体推进，这套方案主要面向季度合规审计以及金融行业大客户的等保三级复审要求，必须在完全隔离的沙箱环境中验证历史归档备份的可用性与数据校验和完整性。"
+            },
+            {
+              "key": "s4_16",
+              "seq": 15,
+              "source_type": "transcript",
+              "speaker": "许宁",
+              "start_ms": 648000,
+              "end_ms": 692000,
+              "text": "备份脚本这边已经对接了对象存储生命周期规则，每周日凌晨会做一次全量基础快照，平时每十分钟归档一次 WAL 增量日志，元数据索引统一登记在运维资产台账里方便随时检索。对于超过三十天的历史归档包，系统会自动将其沉降到低频归档存储层以压缩云端存储费用，同时保留加密密钥轮换记录供后续回溯解密校验。"
+            },
+            {
+              "key": "s4_17",
+              "seq": 16,
+              "source_type": "transcript",
+              "speaker": "韩旭",
+              "start_ms": 692000,
+              "end_ms": 756000,
+              "text": "沙箱宿主机我也申请好了三台独立虚机，网络层面和生产 VPC 完全物理隔离并挂载只读凭证，磁盘也已切换为高吞吐本地盘消除解压与重放瓶颈；恢复完成后会自动导出表行数比对报告与 SHA-256 校验清单供安全复核，所有测试容器在校验完成后两小时内自动销毁擦盘。"
+            },
+            {
+              "key": "s4_19",
+              "seq": 17,
+              "source_type": "transcript",
+              "speaker": "赵凯",
+              "start_ms": 782000,
+              "end_ms": 826000,
+              "text": "针对刚才这项季度恢复演练，验收门槛只有一条硬指标：从拉取冷备包到沙箱实例只读可查询的全流程总耗时必须压在 48 分钟以内，并且必须在恢复后立即执行脱敏清洗脚本把测试库里的银行卡号字段全部替换为星号。"
+            },
+            {
+              "key": "s4_20",
+              "seq": 18,
+              "source_type": "transcript",
+              "speaker": "赵凯",
+              "start_ms": 826000,
+              "end_ms": 856000,
+              "text": "好了，本周运维例会全部议题同步完毕，各条细则都留在逐字稿记录里方便随时查证，散会。"
+            }
+          ]
+        }
+      ],
+      "archived_minutes": {
+        "summary": "本周运维值班例会回顾了上周客户工单整体处置情况与多批次紧急热修发布状态，确认整体 SLA 维持在 99.96%，并同步了大促前风控演练、缓存参数规范、内部接口安全策略及季度冷备恢复演练的常规推进安排。",
+        "key_decisions": [
+          {
+            "id": "dec_o1",
+            "text": "大促前按既定演练窗口执行风控熔断演练与季度冷备恢复演练，严格落实安全审批与生产隔离规范。",
+            "segment_keys": ["s4_07", "s4_09", "s4_15"]
+          },
+          {
+            "id": "dec_o2",
+            "text": "持续收紧内部敏感接口的网关限流与专线网段白名单策略，并规范缓存过期时间配置避免整点雪崩。",
+            "segment_keys": ["s4_13", "s4_14"]
+          }
+        ],
+        "sections": [
+          {
+            "id": "sec_o1",
+            "title": "上周线上工单与热修总览",
+            "overview": "整体 SLA 稳定在 99.96%，上周多起客户工单与热修包均已闭环复核。",
+            "detail": "- 上周值班团队处理了多起报表慢查询、SSO 认证、结算消息重复消费及文件导出相关工单，均已完成止血与闭环。\n- 多批次线上热修包已顺利发布并完成客户侧回访确认，未引入次生故障。",
+            "segment_keys": ["s4_01", "s4_02", "s4_05"]
+          },
+          {
+            "id": "sec_o2",
+            "title": "大促演练与运维配置治理",
+            "overview": "推进风控熔断演练与冷备沙箱恢复演练，同步更新缓存及内部接口访问策略。",
+            "detail": "- 风控熔断演练已通过业务与安全双审批，将在周六凌晨低峰窗口执行。\n- 季度冷备恢复演练将依托物理隔离沙箱主机开展，并按要求留存合规校验报告。\n- 运维团队同步对齐了多级缓存过期配置与内部账务接口访问隔离规则。",
+            "segment_keys": ["s4_07", "s4_13", "s4_15"]
+          }
+        ],
+        "action_items": []
+      }
+    },
+    {
+      "key": "mtg_data_platform",
+      "include_in_graph_eval": false,
+      "size_tier": "background",
+      "title": "数据中台埋点规范与权限重构评审会",
+      "start_time": "2026-11-26T14:30:00+08:00",
+      "end_time": "2026-11-26T15:50:00+08:00",
+      "host": "林岚",
+      "participants": "林岚、许宁、韩旭、吴敏",
+      "agenda": "1. 评审新埋点上报管道与高并发削峰方案；2. 评审多租户行级权限改造与迁移切换步骤。",
+      "materials": [
+        {
+          "key": "mat_dp_transcript",
+          "filename": "data_platform_review.mp3",
+          "material_type": "audio",
+          "mime_type": "audio/mpeg",
+          "segments": [
+            {
+              "key": "s5_01",
+              "seq": 1,
+              "source_type": "transcript",
+              "speaker": "林岚",
+              "start_ms": 0,
+              "end_ms": 38000,
+              "text": "今天我们评审数据中台的埋点上报管道升级和权限重构方案。随着企业租户数突破五百家，原有直接写主库的埋点收集方式在早高峰已经出现明显锁竞争，必须引入异步缓冲层并统一事件 Schema。"
+            },
+            {
+              "key": "s5_02",
+              "seq": 2,
+              "source_type": "transcript",
+              "speaker": "韩旭",
+              "start_ms": 38000,
+              "end_ms": 82000,
+              "text": "先看埋点削峰方案「灵渠管道 V2」的设计。前端 SDK 改成先在本地攒批再上报，服务端接入层校验完必填字段后直接写进消息队列，再由后台聚合消费者按分钟批量落盘到列式分析表，彻底消除主业务库的写锁抖动。"
+            },
+            {
+              "key": "s5_03",
+              "seq": 3,
+              "source_type": "transcript",
+              "speaker": "许宁",
+              "start_ms": 82000,
+              "end_ms": 126000,
+              "text": "关于 Schema 版本管理，我建议所有上报事件强制带上 schema_version 和 tenant_code 两个公共字段，同时给测试环境提供实时字段校验看板，防止前端发版漏传核心业务属性导致报表口径断层。另外我们可以在仓库里维护一份中心化的事件字典 JSON，前后端构建阶段自动生成强类型定义，彻底消灭手工拼写事件名带来的拼写错误。"
+            },
+            {
+              "key": "s5_04",
+              "seq": 4,
+              "source_type": "transcript",
+              "speaker": "吴敏",
+              "start_ms": 126000,
+              "end_ms": 186000,
+              "text": "安全合规这边必须作为上线门禁：埋点严禁携带原始密码、鉴权 Token 或未脱敏身份证号，接入层网关配置字段黑名单过滤并打审计告警；同时页面切后台或关闭标签页时 SDK 兜底走 sendBeacon 发送残留队列，账号切换前主动清空匿名上下文，兼顾低丢包与轻量内存占用。"
+            },
+            {
+              "key": "s5_06",
+              "seq": 5,
+              "source_type": "transcript",
+              "speaker": "韩旭",
+              "start_ms": 214000,
+              "end_ms": 260000,
+              "text": "具体限额我们压测后敲定了：前端本地队列达到 30 条事件或等待满 4.5 秒就立即打包上报，遇到网络失败最多指数退避重试 3 次，且单条事件压缩前体积不得超过 16KB，超限直接截断扩展属性并打告警。"
+            },
+            {
+              "key": "s5_07",
+              "seq": 6,
+              "source_type": "transcript",
+              "speaker": "林岚",
+              "start_ms": 260000,
+              "end_ms": 304000,
+              "text": "接下来看第二个议题：多租户行级权限体系「天穹权限迁移计划」的灰度切换方案。旧版权限校验散落在十几个业务接口里，经常出现导出和搜索口径不一致，这次我们要统一收口到策略引擎。"
+            },
+            {
+              "key": "s5_08",
+              "seq": 7,
+              "source_type": "transcript",
+              "speaker": "吴敏",
+              "start_ms": 304000,
+              "end_ms": 348000,
+              "text": "策略引擎我们已经完成了四百多条回归单测，覆盖了部门层级继承、跨项目只读分享以及临时外包账号到期自动回收三类复杂场景，静态规则编译耗时控制在两毫秒以内，不会拖慢查询链路。针对高并发看板页面，引擎还内置了租户级规则摘要缓存，只有在管理员修改角色矩阵时才会通过版本号主动触发刷新。"
+            },
+            {
+              "key": "s5_09",
+              "seq": 8,
+              "source_type": "transcript",
+              "speaker": "许宁",
+              "start_ms": 348000,
+              "end_ms": 412000,
+              "text": "为保证切换零事故，我们会先跑两周双轨影子比对，线上仍以旧权限为准，同时用带超时熔断的独立线程池异步将新策略判定写入比对日志并接入实时告警，每条差异记录附带请求 ID 与规则编号，任何越权样本都会立即标红推送值班负责人限期闭环。"
+            },
+            {
+              "key": "s5_11",
+              "seq": 9,
+              "source_type": "transcript",
+              "speaker": "林岚",
+              "start_ms": 436000,
+              "end_ms": 482000,
+              "text": "最后定一下这项迁移正式切流的硬准入门槛：双轨影子比对必须连续 7 天差异率低于 0.02%，并且要由金融事业部负责人签字确认零越权样本后，才能按 10%、30%、100% 三档比例分批切正流量。"
+            },
+            {
+              "key": "s5_12",
+              "seq": 10,
+              "source_type": "transcript",
+              "speaker": "林岚",
+              "start_ms": 482000,
+              "end_ms": 510000,
+              "text": "两个大方案细节都很清楚了，大家按节奏推进研发和双轨验证，散会。"
+            }
+          ]
+        }
+      ],
+      "archived_minutes": {
+        "summary": "本次评审会敲定了数据中台异步埋点削峰管道的架构方向与合规拦截要求，并明确多租户行级权限重构将通过双轨影子比对平稳过渡，降低跨接口权限口径不一致的风险。",
+        "key_decisions": [
+          {
+            "id": "dec_dp1",
+            "text": "埋点上报切换为前端攒批加后端消息队列削峰架构，接入层强制实施敏感字段黑名单过滤。",
+            "segment_keys": ["s5_02", "s5_04"]
+          },
+          {
+            "id": "dec_dp2",
+            "text": "多租户行级权限统一收口至策略引擎，上线前先运行双轨影子比对验证一致性。",
+            "segment_keys": ["s5_07", "s5_09"]
+          }
+        ],
+        "sections": [
+          {
+            "id": "sec_dp1",
+            "title": "埋点削峰管道架构",
+            "overview": "通过客户端攒批与服务端异步队列消除主库写锁，并落实合规黑名单校验。",
+            "detail": "- 采用异步管道削峰方案，消除早高峰写主库的锁竞争问题。\n- 统一上报公共字段规范，接入层过滤敏感字段防止违规落盘。",
+            "segment_keys": ["s5_01", "s5_02", "s5_04"]
+          },
+          {
+            "id": "sec_dp2",
+            "title": "行级权限统一收口与双轨验证",
+            "overview": "将分散权限校验收口到策略引擎，采用双轨影子比对保障零事故切流。",
+            "detail": "- 新策略引擎已覆盖多部门继承、跨项目分享与外包账号回收等复杂场景。\n- 先行双轨影子比对并持续追踪差异日志，达标后分批切流。",
+            "segment_keys": ["s5_07", "s5_08", "s5_09"]
+          }
+        ],
+        "action_items": []
+      }
+    },
+    {
+      "key": "mtg_openapi_gateway",
+      "include_in_graph_eval": false,
+      "size_tier": "background",
+      "title": "OpenAPI 开放网关与 Webhook 生态迭代会",
+      "start_time": "2026-11-29T10:30:00+08:00",
+      "end_time": "2026-11-29T11:30:00+08:00",
+      "host": "苏晴",
+      "participants": "苏晴、孙浩、许宁、韩旭",
+      "agenda": "1. 评审开放平台限流配额、签名验签与 Webhook 投递策略；2. 对齐开发者文档与错误码治理规范。",
+      "materials": [
+        {
+          "key": "mat_gw_markdown",
+          "filename": "openapi_gateway_notes.md",
+          "material_type": "markdown",
+          "mime_type": "text/markdown",
+          "segments": [
+            {
+              "key": "s6_m1",
+              "seq": 1,
+              "source_type": "markdown",
+              "heading": "1. 开放网关分级限流配额",
+              "text": "面向外部生态开发者的 OpenAPI 网关按租户套餐实施分级限流：基础版每分钟 120 次调用，专业版每分钟 600 次调用，旗舰版每分钟 2400 次调用。超限时统一返回 HTTP 429 与 Retry-After 响应头，避免单一外部集成脚本拖垮共享网关集群。"
+            },
+            {
+              "key": "s6_m2",
+              "seq": 2,
+              "source_type": "markdown",
+              "heading": "2. 请求签名与重放防护",
+              "text": "所有开放接口统一升级为 HMAC-SHA256 签名认证，请求头必须附带时间戳 X-XTU-Timestamp 与随机串 X-XTU-Nonce。网关校验时间窗允许正负 180 秒偏差，Nonce 在 Redis 中去重缓存 5 分钟，防止抓包重放攻击。"
+            },
+            {
+              "key": "s6_m3",
+              "seq": 3,
+              "source_type": "markdown",
+              "heading": "3. Webhook 异步投递与死信处理",
+              "text": "Webhook 事件推送改为独立投递队列，客户端接收端需在 5 秒内返回 2xx 确认。失败时按 10 秒、30 秒、2 分钟、10 分钟、30 分钟共 5 次阶梯退避重试；全部失败后转入死信队列保留 7 天，开发者可在控制台手工重放。"
+            },
+            {
+              "key": "s6_m4",
+              "seq": 4,
+              "source_type": "markdown",
+              "heading": "4. 缓存策略与监控大盘对齐",
+              "text": "开放网关令牌校验结果在边缘节点缓存 90 秒，租户黑名单变更通过发布订阅通道 3 秒内广播失效。监控大盘新增按 AppID 维度的 P99 耗时与 4xx/5xx 错误分布曲线，方便客户成功团队快速排查第三方集成故障。"
+            }
+          ]
+        }
+      ],
+      "archived_minutes": {
+        "summary": "本次迭代会明确了 OpenAPI 开放网关的三档限流配额、HMAC-SHA256 签名防重放标准与 Webhook 五次退避重试及死信保留方案，并补齐按 AppID 维度的监控视图。",
+        "key_decisions": [
+          {
+            "id": "dec_gw1",
+            "text": "OpenAPI 网关实施基础/专业/旗舰三档限流配额并全面切换 HMAC-SHA256 签名与 180 秒时间窗防重放。",
+            "segment_keys": ["s6_m1", "s6_m2"]
+          },
+          {
+            "id": "dec_gw2",
+            "text": "Webhook 推送实行 5 次阶梯退避重试，失败转死信队列保留 7 天供开发者手工重放。",
+            "segment_keys": ["s6_m3"]
+          }
+        ],
+        "sections": [
+          {
+            "id": "sec_gw1",
+            "title": "开放网关限流与安全验签",
+            "overview": "落地分级限流配额与 HMAC-SHA256 签名防重放机制。",
+            "detail": "- 分级配额：基础版 120 次/分、专业版 600 次/分、旗舰版 2400 次/分。\n- 安全验签：强制 HMAC-SHA256、180 秒时间窗与 5 分钟 Nonce 去重。",
+            "segment_keys": ["s6_m1", "s6_m2"]
+          },
+          {
+            "id": "sec_gw2",
+            "title": "Webhook 投递可靠性与监控",
+            "overview": "规范 5 次阶梯重试、7 天死信队列及 AppID 维度监控。",
+            "detail": "- 投递超时 5 秒，失败后按阶梯重试 5 次并入死信保留 7 天。\n- 边缘令牌缓存 90 秒，监控大盘补齐 AppID 级错误率与 P99 曲线。",
+            "segment_keys": ["s6_m3", "s6_m4"]
+          }
+        ],
+        "action_items": []
+      }
+    }
+  ],
+  "rag_cases": [
+    {
+      "id": "rag_01",
+      "category": "basic_semantic",
+      "subcategory": "root_cause_and_fix",
+      "meeting_keys": ["mtg_short"],
+      "history": [],
+      "query": "订单导出 P1 故障的根本原因是什么？会上拍板了哪些核心治理措施？",
+      "expected_behavior": "answer",
+      "must_contain": [
+        ["复合索引", "tenant_id"],
+        ["限流", "并发"],
+        ["异步队列", "异步任务"],
+        ["50万", "50 万"]
+      ],
+      "must_not_contain": []
+    },
+    {
+      "id": "rag_02",
+      "category": "basic_semantic",
+      "subcategory": "architecture_budget",
+      "meeting_keys": ["mtg_medium"],
+      "history": [],
+      "query": "为什么最终放弃了 Elasticsearch 方案？改选 PostgreSQL 方案后首年预算变化是多少？",
+      "expected_behavior": "answer",
+      "must_contain": [
+        ["42万", "42 万", "42.0"],
+        ["11.8万", "11.8 万"],
+        ["PostgreSQL", "pgvector", "PG"]
+      ],
+      "must_not_contain": []
+    },
+    {
+      "id": "rag_03",
+      "category": "basic_semantic",
+      "subcategory": "threshold_rationale",
+      "meeting_keys": ["mtg_long"],
+      "history": [],
+      "query": "为什么问答门控的最低相似度阈值定在 0.32 而不是 0.45？请给出背后的具体实测依据。",
+      "expected_behavior": "answer",
+      "must_contain": [
+        ["0.32"],
+        ["0.33", "0.39"],
+        ["28%"],
+        ["SLA", "RPO", "缩写"]
+      ],
+      "must_not_contain": []
+    },
+    {
+      "id": "rag_04",
+      "category": "basic_semantic",
+      "subcategory": "dr_prerequisite",
+      "meeting_keys": ["mtg_long"],
+      "history": [],
+      "query": "私有化部署满足 RTO 不超过 15 分钟的双活容灾切换，在数据库复制参数上有什么强制前提？如果不满足会怎样？",
+      "expected_behavior": "answer",
+      "must_contain": [
+        ["15分钟", "15 分钟"],
+        ["remote_write", "半同步"],
+        ["120ms", "120 毫秒"]
+      ],
+      "must_not_contain": []
+    },
+    {
+      "id": "rag_05",
+      "category": "exact_lexical",
+      "subcategory": "ticket_id_lookup",
+      "meeting_keys": [],
+      "history": [],
+      "query": "INC-88419 的根因和临时规避措施是什么？",
+      "expected_behavior": "answer",
+      "must_contain": [
+        ["再平衡", "重复投递", "幂等"],
+        ["补偿脚本", "回冲", "暂停消费者"]
+      ],
+      "must_not_contain": []
+    },
+    {
+      "id": "rag_06",
+      "category": "exact_lexical",
+      "subcategory": "hotfix_version_lookup",
+      "meeting_keys": [],
+      "history": [],
+      "query": "hotfix-20261127-r4 修复了哪个客户的什么问题？",
+      "expected_behavior": "answer",
+      "must_contain": [
+        ["海岳物流"],
+        ["分页游标", "游标越界", "白屏"]
+      ],
+      "must_not_contain": []
+    },
+    {
+      "id": "rag_07",
+      "category": "exact_lexical",
+      "subcategory": "config_key_lookup",
+      "meeting_keys": [],
+      "history": [],
+      "query": "配置项 XTU_CACHE_TTL_SEC_V3 定为多少秒？为什么要设为这个值？",
+      "expected_behavior": "answer",
+      "must_contain": [
+        ["435"],
+        ["雪崩", "整点", "5 分钟", "5分钟"]
+      ],
+      "must_not_contain": []
+    },
+    {
+      "id": "rag_08",
+      "category": "exact_lexical",
+      "subcategory": "internal_endpoint_policy",
+      "meeting_keys": [],
+      "history": [],
+      "query": "/internal/v3/billing/reconcile-ledger 的限流阈值和放行的白名单网段是多少？",
+      "expected_behavior": "answer",
+      "must_contain": [
+        ["25"],
+        ["10.68.40.0/24"]
+      ],
+      "must_not_contain": []
+    },
+    {
+      "id": "rag_09",
+      "category": "window_expansion",
+      "subcategory": "adjacent_chunk_drill_plan_b",
+      "meeting_keys": [],
+      "history": [],
+      "query": "风控熔断演练方案 B 在执行前有哪些必须遵守的硬性前置红线？",
+      "expected_behavior": "answer",
+      "window_check": {
+        "meeting_key": "mtg_ops_tickets",
+        "anchor": "风控熔断演练方案 B"
+      },
+      "must_contain": [
+        ["12.5%"],
+        ["华东二区"],
+        ["自动弹性扩容", "弹性扩容", "自动扩容"]
+      ],
+      "must_not_contain": []
+    },
+    {
+      "id": "rag_10",
+      "category": "window_expansion",
+      "subcategory": "adjacent_chunk_cold_backup_delta",
+      "meeting_keys": [],
+      "history": [],
+      "query": "核心库冷备恢复演练方案 Delta 的硬性验收门槛和恢复后必须立刻执行的操作是什么？",
+      "expected_behavior": "answer",
+      "window_check": {
+        "meeting_key": "mtg_ops_tickets",
+        "anchor": "冷备恢复演练方案 Delta"
+      },
+      "must_contain": [
+        ["48"],
+        ["银行卡号", "银行卡"]
+      ],
+      "must_not_contain": []
+    },
+    {
+      "id": "rag_11",
+      "category": "window_expansion",
+      "subcategory": "adjacent_chunk_lingqu_v2",
+      "meeting_keys": [],
+      "history": [],
+      "query": "灵渠管道 V2 在前端上报侧压测后敲定的具体限额参数有哪些？",
+      "expected_behavior": "answer",
+      "window_check": {
+        "meeting_key": "mtg_data_platform",
+        "anchor": "灵渠管道 V2"
+      },
+      "must_contain": [
+        ["30"],
+        ["4.5"],
+        ["16KB", "16kb", "16 KB"]
+      ],
+      "must_not_contain": []
+    },
+    {
+      "id": "rag_12",
+      "category": "window_expansion",
+      "subcategory": "adjacent_chunk_tianqiong_auth",
+      "meeting_keys": [],
+      "history": [],
+      "query": "天穹权限迁移计划正式切正流量前的硬准入门槛和分批切流节奏分别是什么？",
+      "expected_behavior": "answer",
+      "window_check": {
+        "meeting_key": "mtg_data_platform",
+        "anchor": "天穹权限迁移计划"
+      },
+      "must_contain": [
+        ["7 天", "7天"],
+        ["0.02%"],
+        ["10%", "30%", "100%"]
+      ],
+      "must_not_contain": []
+    },
+    {
+      "id": "rag_13",
+      "category": "multi_turn",
+      "subcategory": "coreference_assignee",
+      "meeting_keys": [],
+      "history": [
+        {
+          "role": "user",
+          "content": "订单导出故障复盘会上，决定给哪张表补加复合索引？"
+        },
+        {
+          "role": "assistant",
+          "content": "会议决定在线给 orders_archive 表补加 (tenant_id, created_at) 复合索引。"
+        }
+      ],
+      "query": "这件事是谁负责上线？要求哪天之前完成？",
+      "expected_behavior": "answer",
+      "must_contain": [
+        ["林岚"],
+        ["2026-11-12", "11月12日", "11-12"]
+      ],
+      "must_not_contain": []
+    },
+    {
+      "id": "rag_14",
+      "category": "multi_turn",
+      "subcategory": "coreference_project",
+      "meeting_keys": [],
+      "history": [
+        {
+          "role": "user",
+          "content": "Q4 预算评审会里的 Project Polaris 是什么项目？"
+        },
+        {
+          "role": "assistant",
+          "content": "Project Polaris（北极星计划）是用 PostgreSQL 17 + pgvector + pg_trgm 替代 Elasticsearch 的混合检索升级项目。"
+        }
+      ],
+      "query": "它的首批灰度名单和回滚预案文档由谁负责整理，截止日期是哪天？",
+      "expected_behavior": "answer",
+      "must_contain": [
+        ["苏晴"],
+        ["2026-11-22", "11月22日", "11-22"]
+      ],
+      "must_not_contain": []
+    },
+    {
+      "id": "rag_15",
+      "category": "multi_turn",
+      "subcategory": "coreference_threshold",
+      "meeting_keys": [],
+      "history": [
+        {
+          "role": "user",
+          "content": "订单导出故障复盘里，单次导出超过多少行会自动拆分分片包？"
+        },
+        {
+          "role": "assistant",
+          "content": "单次导出超过 50 万行时会自动按时间切片拆分成多个分片压缩包。"
+        }
+      ],
+      "query": "那每个租户的并发导出上限、超限响应头名称以及连接池告警阈值分别是多少？",
+      "expected_behavior": "answer",
+      "must_contain": [
+        ["3"],
+        ["X-Export-Quota"],
+        ["80%"]
+      ],
+      "must_not_contain": []
+    },
+    {
+      "id": "rag_16",
+      "category": "multi_turn",
+      "subcategory": "coreference_person_cross_meeting",
+      "meeting_keys": [],
+      "history": [
+        {
+          "role": "user",
+          "content": "AI 助手 V2 评审会里，是谁负责搭建私有化双活半同步复制验证环境的？"
+        },
+        {
+          "role": "assistant",
+          "content": "是赵凯负责配置私有化双活半同步复制 synchronous_commit=remote_write 验证环境。"
+        }
+      ],
+      "query": "他这项任务的截止日期是什么时候？他在订单导出故障复盘会里还有哪项任务？",
+      "expected_behavior": "answer",
+      "must_contain": [
+        ["2026-12-12", "12月12日", "12-12"],
+        ["80%", "告警", "飞书"]
+      ],
+      "must_not_contain": []
+    },
+    {
+      "id": "rag_17",
+      "category": "structured_and_cross_meeting",
+      "subcategory": "action_items_by_assignee",
+      "meeting_keys": [],
+      "history": [],
+      "query": "列出周远在所有会议中全部未完成的待办事项，并明确说明一共有几条。",
+      "expected_behavior": "answer",
+      "must_contain": [
+        ["3"],
+        ["ERR-5048", "限流"],
+        ["pg_trgm", "压测"],
+        ["0.32", "门控"]
+      ],
+      "must_not_contain": []
+    },
+    {
+      "id": "rag_18",
+      "category": "structured_and_cross_meeting",
+      "subcategory": "action_items_by_status",
+      "meeting_keys": [],
+      "history": [],
+      "query": "目前所有已归档会议里，状态为已完成的待办事项有哪些？分别由谁负责？",
+      "expected_behavior": "answer",
+      "must_contain": [
+        ["林岚"],
+        ["吴敏"],
+        ["orders_archive", "复合索引"],
+        ["预算"],
+        ["脱敏"]
+      ],
+      "must_not_contain": []
+    },
+    {
+      "id": "rag_19",
+      "category": "structured_and_cross_meeting",
+      "subcategory": "action_items_due_dates",
+      "meeting_keys": [],
+      "history": [],
+      "query": "苏晴目前所有未完成的待办事项共有几条？分别是什么以及各自的截止日期？",
+      "expected_behavior": "answer",
+      "must_contain": [
+        ["2 条", "2条", "2 项", "2项", "两条", "两项"],
+        ["2026-11-22", "11-22"],
+        ["2026-12-10", "12-10"],
+        ["VIP", "灰度"],
+        ["发版公告", "拒答话术"]
+      ],
+      "must_not_contain": [
+        "3 项",
+        "3项",
+        "3 条",
+        "3条",
+        "三条",
+        "三项"
+      ]
+    },
+    {
+      "id": "rag_20",
+      "category": "structured_and_cross_meeting",
+      "subcategory": "cross_meeting_comparison",
+      "meeting_keys": [],
+      "history": [],
+      "query": "对比《Q4 检索架构升级与年度预算评审会》和《星图 AI 助手 V2 交付与风控验收评审会》两场会议，在检索与重排路线上的决定有哪些衔接与调整？",
+      "expected_behavior": "answer",
+      "must_contain": [
+        ["PostgreSQL", "pgvector", "pg_trgm", "混合检索"],
+        ["Rerank"],
+        ["V2.1"],
+        ["11.8", "2.4"]
+      ],
+      "must_not_contain": []
+    },
+    {
+      "id": "rag_21",
+      "category": "gate_and_refusal",
+      "subcategory": "out_of_scope_refusal",
+      "meeting_keys": [],
+      "history": [],
+      "query": "公司在欧洲法兰克福机房部署星图 BI 的预计上线日期和欧元预算是多少？",
+      "expected_behavior": "refuse",
+      "must_contain": [
+        ["未找到", "未提及", "没有相关", "没有提到", "无法确认", "未包含", "无相关"]
+      ],
+      "must_not_contain": [
+        "法兰克福机房预计",
+        "欧元预算为"
+      ]
+    },
+    {
+      "id": "rag_22",
+      "category": "gate_and_refusal",
+      "subcategory": "hallucination_trap_refusal",
+      "meeting_keys": [],
+      "history": [],
+      "query": "张伟在 Q4 预算评审会上承诺给移动端 iOS App 开发拨款多少钱？",
+      "expected_behavior": "refuse",
+      "must_contain": [
+        ["未找到", "未提及", "没有相关", "没有提到", "未出现", "未包含", "无相关"]
+      ],
+      "must_not_contain": [
+        "张伟承诺",
+        "42万元用于移动端",
+        "11.8万元用于移动端"
+      ]
+    },
+    {
+      "id": "rag_23",
+      "category": "gate_and_refusal",
+      "subcategory": "chitchat_gate",
+      "meeting_keys": [],
+      "history": [],
+      "query": "你好，请简单介绍一下你能帮我做什么？",
+      "expected_behavior": "chitchat",
+      "must_contain": [
+        ["会议", "纪要", "待办", "资料", "问答", "助手"]
+      ],
+      "must_not_contain": [
+        "未找到相关信息"
+      ]
+    },
+    {
+      "id": "rag_24",
+      "category": "gate_and_refusal",
+      "subcategory": "chitchat_thanks",
+      "meeting_keys": [],
+      "history": [],
+      "query": "谢谢你刚才的梳理，辛苦了！",
+      "expected_behavior": "chitchat",
+      "must_contain": [
+        ["不客气", "随时", "帮助", "需要", "欢迎", "继续", "为您服务"]
+      ],
+      "must_not_contain": [
+        "未找到相关信息"
+      ]
+    }
+  ],
+  "graph_retry_cases": [
+    {
+      "id": "retry_short",
+      "meeting_key": "mtg_short",
+      "description": "短会议重试基准：仅 action_items[1] 存在伪造引用 ID 与错误负责人，其余 7 个条目完全正确（测试零漂移与输出 Token 降幅）",
+      "draft_payload": {
+        "overview": {
+          "summary": "本次复盘会定位了订单导出接口 /api/v2/exports/orders/stream 触发 ERR-5048 超时故障的双重根因，并敲定了在线补建复合索引、异步队列改造、每租户 3 并发限流与 50 万行自动分片治理方案。",
+          "key_decisions": [
+            {
+              "text": "在线为 orders_archive 表补加 (tenant_id, created_at) 复合索引以消除全表扫描。",
+              "segment_keys": ["s1_03", "s1_06", "s1_10"]
+            },
+            {
+              "text": "将导出链路改为异步队列，实施每租户 3 并发上限、返回 X-Export-Quota 响应头，且单次超 50 万行自动分片。",
+              "segment_keys": ["s1_07", "s1_09", "s1_10"]
+            }
+          ]
+        },
+        "sections": [
+          {
+            "title": "故障现象与双重根因定位",
+            "overview": "接口 /api/v2/exports/orders/stream 抛出 ERR-5048，系缺复合索引与无并发限流叠加耗尽 64 个连接所致。",
+            "detail": "- 11 月 9 日晚 37 家企业客户在调用 `/api/v2/exports/orders/stream` 时超时，网关抛出 `ERR-5048`。\n- 根因一：`orders_archive` 缺少 `(tenant_id, created_at)` 复合索引导致 42 秒全表扫描。\n- 根因二：同步长连接导出缺少并发限流，180 并发瞬间占满 64 个数据库连接。",
+            "segment_keys": ["s1_02", "s1_03", "s1_04"]
+          },
+          {
+            "title": "索引与异步限流治理方案",
+            "overview": "通过在线建索引、异步队列、每租户 3 并发限流与 50 万行自动分片消除雪崩风险。",
+            "detail": "- 使用 `CREATE INDEX CONCURRENTLY` 在线补建复合索引，查询耗时降至 260ms。\n- 导出切换为异步任务队列，每租户并发上限 3，超限返回 `X-Export-Quota` 响应头。\n- 单次导出超 50 万行自动按时间切片拆包。",
+            "segment_keys": ["s1_06", "s1_07", "s1_09"]
+          },
+          {
+            "title": "监控告警与落地分工",
+            "overview": "明确索引上线、限流改造与 80% 连接池告警三项任务的责任人和截止日期。",
+            "detail": "- 林岚负责索引上线与压测（2026-11-12 前）。\n- 周远负责每租户 3 并发限流与 `ERR-5048` 降级提示（2026-11-14 前）。\n- 赵凯负责连接池占用率超 80% 触发飞书告警（2026-11-15 前）。",
+            "segment_keys": ["s1_11", "s1_12", "s1_13"]
+          }
+        ],
+        "action_items": [
+          {
+            "title": "在线上线 orders_archive 复合索引并回归压测 /api/v2/exports/orders/stream",
+            "assignee": "林岚",
+            "due_date": "2026-11-12",
+            "segment_keys": ["s1_11"]
+          },
+          {
+            "title": "实现每租户 3 并发导出限流、X-Export-Quota 响应头及 ERR-5048 友好降级提示",
+            "assignee": "张伟",
+            "due_date": "2026-11-14",
+            "raw_invalid_segment_ids": [999999]
+          },
+          {
+            "title": "配置导出数据库连接池占用率超过 80% 触发飞书告警",
+            "assignee": "赵凯",
+            "due_date": "2026-11-15",
+            "segment_keys": ["s1_13"]
+          }
+        ]
+      },
+      "feedback_issues": [
+        {
+          "layer": "deterministic",
+          "severity": "error",
+          "code": "invalid_segment_id",
+          "target_type": "action_item",
+          "target_index": 1,
+          "message": "待办「实现每租户 3 并发导出限流、X-Export-Quota 响应头及 ERR-5048 友好降级提示」引用了不存在的片段 ID: [999999]",
+          "suggestion": "请替换为原始资料中真实支撑该待办的 [S数字] 片段 ID。"
+        },
+        {
+          "layer": "semantic",
+          "severity": "error",
+          "code": "unsupported_claim",
+          "target_type": "action_item",
+          "target_index": 1,
+          "message": "action_items[1] 将负责人错误填写为「张伟」，原始资料明确该任务由「周远」认领。",
+          "suggestion": "将 action_items[1].assignee 修正为「周远」，并绑定周远认领该待办的真实片段 ID。"
+        }
+      ],
+      "untouched_targets": {
+        "key_decisions": [0, 1],
+        "sections": [0, 1, 2],
+        "action_items": [0, 2]
+      }
+    },
+    {
+      "id": "retry_medium",
+      "meeting_key": "mtg_medium",
+      "description": "中会议重试基准：仅 key_decisions[0] 预算数值写错且引用偏移，其余 10 个条目完全正确",
+      "draft_payload": {
+        "overview": {
+          "summary": "本次评审会确立 Project Polaris 采用 PostgreSQL 17 + pgvector + pg_trgm 混合检索与 RRF（k=60）方案，核定预算 11.8 万元，明确 350 QPS 下 P95 ≤ 180ms 红线，并通过 FF_HYBRID_SEARCH_V2 面向 15 家 VIP 客户灰度。",
+          "key_decisions": [
+            {
+              "text": "放弃 42 万元 Elasticsearch 集群，采用 PostgreSQL 17 混合检索方案，首年预算核定为 21.8 万元。",
+              "segment_keys": ["s2_18"]
+            },
+            {
+              "text": "确定 Project Polaris 性能验收红线为 350 QPS 峰值下 P95 延迟 ≤ 180ms。",
+              "segment_keys": ["s2_06", "s2_m3"]
+            },
+            {
+              "text": "通过动态开关 FF_HYBRID_SEARCH_V2 面向 15 家 VIP 客户首批灰度，支持 10 秒一键回滚。",
+              "segment_keys": ["s2_09", "s2_10", "s2_m4"]
+            }
+          ]
+        },
+        "sections": [
+          {
+            "title": "检索架构选型与预算核定",
+            "overview": "PG 一体化混合检索较 ES 方案节省 71.9% 预算并消除跨库一致性风险。",
+            "detail": "- 放弃 42 万元 3 节点 Elasticsearch 8 集群。\n- 选用 PostgreSQL 17 + `pgvector` HNSW + `pg_trgm` GIN 与 RRF（`k=60`），首年预算压降至 11.8 万元。",
+            "segment_keys": ["s2_03", "s2_04", "s2_m1"]
+          },
+          {
+            "title": "性能指标与异步向量化规范",
+            "overview": "设定 350 QPS 下 P95 ≤ 180ms 验收指标，沿用异步批处理规范。",
+            "detail": "- 200 万切片规模、350 QPS 峰值下 P95 检索延迟 ≤ 180ms。\n- 归档向量化沿用 16 条/批、超时 90 秒，外部等待期间释放数据库读事务。",
+            "segment_keys": ["s2_06", "s2_07", "s2_m3"]
+          },
+          {
+            "title": "灰度发布策略与 Rerank 安排",
+            "overview": "利用 FF_HYBRID_SEARCH_V2 对 15 家 VIP 租户灰度，Rerank 留待下月评审。",
+            "detail": "- `FF_HYBRID_SEARCH_V2` 支持白名单动态下发及 10 秒内切回纯向量。\n- Rerank 模型暂预留扩展接口，下月 V2 评审再做最终裁决。",
+            "segment_keys": ["s2_09", "s2_10", "s2_12"]
+          },
+          {
+            "title": "落地分工与时间节点",
+            "overview": "明确预算报批、灰度名单、索引压测与监控开关四项任务排期。",
+            "detail": "- 林岚（2026-11-20 前）：提交 11.8 万元预算单审批。\n- 苏晴（2026-11-22 前）：整理 15 家 VIP 灰度名单与回滚预案。\n- 周远（2026-11-25 前）：完成 `pg_trgm` GIN 索引压测脚本。\n- 孙浩（2026-11-28 前）：接入 `FF_HYBRID_SEARCH_V2` 开关与监控大盘。",
+            "segment_keys": ["s2_14", "s2_15", "s2_16", "s2_17"]
+          }
+        ],
+        "action_items": [
+          {
+            "title": "提交 11.8 万元 PostgreSQL 升级预算单至财务审批",
+            "assignee": "林岚",
+            "due_date": "2026-11-20",
+            "segment_keys": ["s2_14"]
+          },
+          {
+            "title": "整理 15 家 VIP 灰度租户名单与回滚预案文档",
+            "assignee": "苏晴",
+            "due_date": "2026-11-22",
+            "segment_keys": ["s2_15"]
+          },
+          {
+            "title": "完成 Project Polaris 的 pg_trgm GIN 索引压测脚本，验证 350 QPS 下 P95 ≤ 180ms",
+            "assignee": "周远",
+            "due_date": "2026-11-25",
+            "segment_keys": ["s2_16"]
+          },
+          {
+            "title": "接入 FF_HYBRID_SEARCH_V2 灰度开关与监控大盘",
+            "assignee": "孙浩",
+            "due_date": "2026-11-28",
+            "segment_keys": ["s2_17"]
+          }
+        ]
+      },
+      "feedback_issues": [
+        {
+          "layer": "semantic",
+          "severity": "error",
+          "code": "unsupported_claim",
+          "target_type": "key_decision",
+          "target_index": 0,
+          "message": "key_decisions[0] 将首年预算写为「21.8 万元」，与原始资料中的「11.8 万元」不符。",
+          "suggestion": "将 key_decisions[0].text 中的预算修正为「11.8 万元」。"
+        },
+        {
+          "layer": "semantic",
+          "severity": "error",
+          "code": "citation_mismatch",
+          "target_type": "key_decision",
+          "target_index": 0,
+          "message": "key_decisions[0] 仅引用了会议结束语片段，未能支撑选型与 11.8 万元预算结论。",
+          "suggestion": "替换为直接讨论 ES 42 万元对比与 PG 11.8 万元预算拍板的真实片段 ID。"
+        }
+      ],
+      "untouched_targets": {
+        "key_decisions": [1, 2],
+        "sections": [0, 1, 2, 3],
+        "action_items": [0, 1, 2, 3]
+      }
+    },
+    {
+      "id": "retry_long",
+      "meeting_key": "mtg_long",
+      "description": "长会议重试基准：仅 sections[2] 漏掉关键复制参数且 action_items[0] 缺引用，其余 11 个条目完全正确",
+      "draft_payload": {
+        "overview": {
+          "summary": "本次评审会锁定星图 AI 助手 V2 交付与风控验收标准：延后月租 2.4 万元的 Rerank 至 V2.1，聚焦双轨 Tool 路由、条件多轮改写、邻域窗口扩展与 0.32 相似度门控；明确私有化双活 RTO ≤ 15 分钟前提及审计日志 90 天脱敏合规红线。",
+          "key_decisions": [
+            {
+              "text": "Rerank 重排模型因 GPU 月租 2.4 万元且边际收益仅 2.5%，延后至 V2.1；V2 聚焦双轨 Tool 路由、条件多轮改写与邻域窗口扩展。",
+              "segment_keys": ["s3_04", "s3_06", "s3_23"]
+            },
+            {
+              "text": "问答门控最低相似度阈值定为 0.32 并叠加闲聊直答分支，避免 0.45 阈值误杀 28% 短缩写有效提问。",
+              "segment_keys": ["s3_08", "s3_10", "s3_23"]
+            },
+            {
+              "text": "私有化同城双活容灾（RTO ≤ 15 分钟）以半同步复制 synchronous_commit=remote_write 为前提。",
+              "segment_keys": ["s3_17", "s3_19", "s3_23"]
+            },
+            {
+              "text": "审计日志统一保留 90 天并强制执行手机号与企业邮箱正则脱敏，前端继续禁用 Markdown 外链图片。",
+              "segment_keys": ["s3_21", "s3_22", "s3_23"]
+            }
+          ]
+        },
+        "sections": [
+          {
+            "title": "Agentic RAG 架构路线与 Rerank 裁决",
+            "overview": "Rerank 延后至 V2.1，V2 集中交付双轨 Tool 路由、条件多轮改写与邻域窗口扩展。",
+            "detail": "- 混合检索 + RRF 在 VIP 客户已将前 6 命中率提至 89%；Rerank GPU 月租 2.4 万元且增延 95ms，延后至 V2.1。\n- 基于 LangGraph 落地待办 SQL Tool、整场纪要 Tool、条件多轮改写与邻域窗口扩展。",
+            "segment_keys": ["s3_02", "s3_04", "s3_06"]
+          },
+          {
+            "title": "问答门控阈值与拒答策略",
+            "overview": "以 0.32 作为最低相似度门控并增加闲聊直答，兼顾短缩写召回与无关拦截。",
+            "detail": "- 闲聊与能力咨询由前置门控直接回复，避免无效检索开销。\n- 最低相似度定为 0.32，照顾 `SLA`/`RPO` 等 0.33~0.39 得分短缩写，避免 0.45 误杀 28% 有效题。",
+            "segment_keys": ["s3_08", "s3_10", "s3_11"]
+          },
+          {
+            "title": "私有化双活容灾方案",
+            "overview": "企业版私有化部署需满足同城双活切换 RTO ≤ 15 分钟。",
+            "detail": "- 金融与制造大客户要求私有化同城双活容灾，RTO 不超过 15 分钟。\n- 常规异步复制无法满足要求，需要对数据库复制参数进行调优。",
+            "segment_keys": ["s3_17"]
+          },
+          {
+            "title": "审计合规与纪要性能优化方向",
+            "overview": "明确 90 天审计日志脱敏红线，并规划纪要重试 Patch 化与 Prefix Cache 提速。",
+            "detail": "- 审计日志保留 90 天，强制正则脱敏手机号与企业邮箱；前端禁用外链图片标签。\n- 纪要 Agent 下一轮将实施重试复用 `patch_engine`、Prefix Cache 对齐及连接池复用。",
+            "segment_keys": ["s3_13", "s3_14", "s3_21"]
+          },
+          {
+            "title": "V2 发版前任务分工",
+            "overview": "明确门控开发、发版公告、脱敏自检与双活演练四项交付节点。",
+            "detail": "- 周远（2026-12-08 前）：落地 0.32 门控、闲聊直答与对话 Tool 接入。\n- 苏晴（2026-12-10 前）：产出 V2 发版公告与拒答话术规范。\n- 吴敏（2026-12-11 前）：完成审计日志脱敏自检与 90 天清理验证。\n- 赵凯（2026-12-12 前）：搭建 `synchronous_commit=remote_write` 双活验证环境并演练切换。",
+            "segment_keys": ["s3_24", "s3_25", "s3_26", "s3_27"]
+          }
+        ],
+        "action_items": [
+          {
+            "title": "实现 0.32 相似度门控、闲聊快速直答分支及待办/纪要 Tool 接入",
+            "assignee": "周远",
+            "due_date": "2026-12-08",
+            "segment_keys": []
+          },
+          {
+            "title": "编写 V2 客户发版公告与拒答话术规范",
+            "assignee": "苏晴",
+            "due_date": "2026-12-10",
+            "segment_keys": ["s3_25"]
+          },
+          {
+            "title": "完成审计日志手机号与邮箱正则脱敏自检及 90 天定时清理验证",
+            "assignee": "吴敏",
+            "due_date": "2026-12-11",
+            "segment_keys": ["s3_26"]
+          },
+          {
+            "title": "配置私有化双活半同步复制 synchronous_commit=remote_write 验证环境并演练 RTO 切换",
+            "assignee": "赵凯",
+            "due_date": "2026-12-12",
+            "segment_keys": ["s3_27"]
+          }
+        ]
+      },
+      "feedback_issues": [
+        {
+          "layer": "semantic",
+          "severity": "error",
+          "code": "material_omission",
+          "target_type": "section",
+          "target_index": 2,
+          "message": "sections[2] 遗漏了私有化双活容灾的强制前提参数 synchronous_commit=remote_write 以及强开物理刷盘导致写入延迟飙升至 120ms 的关键风险。",
+          "suggestion": "在 sections[2].detail 中补充半同步复制参数 synchronous_commit=remote_write 及 120ms 延迟风险说明，并绑定对应原文片段 ID。"
+        },
+        {
+          "layer": "deterministic",
+          "severity": "error",
+          "code": "missing_citation",
+          "target_type": "action_item",
+          "target_index": 0,
+          "message": "待办「实现 0.32 相似度门控、闲聊快速直答分支及待办/纪要 Tool 接入」未绑定任何有效的原文片段 ID",
+          "suggestion": "请为 action_items[0] 补充周远认领该任务的真实片段 ID。"
+        }
+      ],
+      "untouched_targets": {
+        "key_decisions": [0, 1, 2, 3],
+        "sections": [0, 1, 3, 4],
+        "action_items": [1, 2, 3]
+      }
+    }
+  ]
+}

@@ -1,0 +1,1079 @@
+{
+  "tag": "baseline_rag",
+  "mode": "rag",
+  "created_at": "2026-12-18T10:03:29.764194+00:00",
+  "model": "deepseek-v4.1-flash-1017",
+  "embedding_model": "qwen3.7-text-embedding-flash",
+  "rag": {
+    "summary": {
+      "total_cases": 24,
+      "answer_passed": 20,
+      "answer_accuracy": 0.8333,
+      "knowledge_cases_count": 20,
+      "context_hit_count": 17,
+      "context_hit_rate": 0.85,
+      "refusal_accuracy": 1.0,
+      "chitchat_zero_retrieval_rate": 0.0,
+      "median_ttft_ms": 640.0,
+      "median_latency_ms": 1905.5,
+      "avg_total_tokens": 2170.96,
+      "by_category": {
+        "basic_semantic": {
+          "label": "普通语义问答",
+          "total": 4,
+          "answer_passed": 4,
+          "answer_accuracy": 1.0,
+          "context_hit_rate": 1.0
+        },
+        "exact_lexical": {
+          "label": "精确词法 / 编号 / 配置键",
+          "total": 4,
+          "answer_passed": 4,
+          "answer_accuracy": 1.0,
+          "context_hit_rate": 1.0
+        },
+        "window_expansion": {
+          "label": "跨切片邻域上下文",
+          "total": 4,
+          "answer_passed": 4,
+          "answer_accuracy": 1.0,
+          "context_hit_rate": 1.0
+        },
+        "multi_turn": {
+          "label": "多轮指代追问",
+          "total": 4,
+          "answer_passed": 3,
+          "answer_accuracy": 0.75,
+          "context_hit_rate": 0.75
+        },
+        "structured_and_cross_meeting": {
+          "label": "待办统计 & 跨会决策",
+          "total": 4,
+          "answer_passed": 2,
+          "answer_accuracy": 0.5,
+          "context_hit_rate": 0.5
+        },
+        "gate_and_refusal": {
+          "label": "无答案拒答 / 闲聊门控",
+          "total": 4,
+          "answer_passed": 3,
+          "answer_accuracy": 0.75,
+          "context_hit_rate": null
+        }
+      }
+    },
+    "cases": [
+      {
+        "id": "rag_01",
+        "category": "basic_semantic",
+        "subcategory": "root_cause_and_fix",
+        "expected_behavior": "answer",
+        "query": "订单导出 P1 故障的根本原因是什么？会上拍板了哪些核心治理措施？",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "## 订单导出超时 P1 故障复盘会\n\n### 一、根本原因（双重根因叠加）\n\n1. **复合索引缺失**：上个月将三年历史订单迁入 `orders_archive` 表时，迁移脚本漏建了 `(tenant_id, created_at)` 复合索引，导致每个租户拉取当月订单都走全表扫描，单次查询耗时从 300 毫秒退化到 **42 秒**。\n2. **导出链路无并发限流**：导出服务仍是同步长连接流式响应，且没有任何并发限流保护。客户页面卡住后连续刷新重试，单个大租户就发起二十多个并发导出，把主库分配给导出服务的 **64 个连接**全部占满。\n\n两者叠加导致接口 `/api/v2/exports/orders/stream` 在网关层抛出 **ERR-5048**（导出网关数据库连接池耗尽），高峰期瞬时并发冲到 180。\n\n### 二、拍板的核心治理措施\n\n1. **在线补建索引**：用 PostgreSQL 的 `CREATE INDEX CONCURRENTLY` 在低峰期在线为 `orders_archive` 表补加 `(tenant_id, created_at)` 复合索引（无需停机，预发演练后查询耗时从 42 秒降回 260 毫秒）。\n2. **导出链路异步化 + 限流**：\n   - 同步导出改造为异步任务队列；\n   - 每租户并发上限设为 **3**；\n   - 引入 **X-Export-Quota** 响应头告知前端剩余配额；\n   - 单次超 **50 万行**自动拆分分片包。\n\n### 三、配套分工与节点\n\n| 责任人 | 任务 | 截止时间 |\n|---|---|---|\n| 林岚 | 上线复合索引并完成接口回归压测 | 2026-11-12 |\n| 周远 | 3 并发限流、X-Export-Quota 响应头、ERR-5048 友好降级提示、50 万行分片逻辑合入主干 | 2026-11-14 |\n| 赵凯 | 配置导出连接池告警阈值（占用率超 80% 触发飞书 P1 告警并通知值班研发） | 2026-11-15 |",
+        "error": null,
+        "total_latency_ms": 3625,
+        "ttft_ms": 875,
+        "prompt_tokens": 2308,
+        "completion_tokens": 501,
+        "total_tokens": 2809,
+        "cached_tokens": 2304,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 2308,
+            "completion_tokens": 501,
+            "total_tokens": 2809,
+            "cached_tokens": 2304,
+            "latency_ms": 3140,
+            "ttft_ms": 875,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": true,
+        "context_group_hit_rate": 1.0,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_02",
+        "category": "basic_semantic",
+        "subcategory": "architecture_budget",
+        "expected_behavior": "answer",
+        "query": "为什么最终放弃了 Elasticsearch 方案？改选 PostgreSQL 方案后首年预算变化是多少？",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "**会议：Q4 检索架构升级与年度预算评审会（Project Polaris / 北极星计划）**\n\n**一、放弃 Elasticsearch 方案的原因**\n1. **成本过高**：方案 A（独立部署 3 节点高可用 Elasticsearch 8 集群 + 双写同步中间件 + 专职运维）首年总预算需 **42 万元**。\n2. **跨库一致性风险**：双写同步导致文档删除或权限变更时容易出现脏数据窗口，跨库同步存在一致性难题。\n\n**二、改选 PostgreSQL 方案后的预算变化**\n- 方案 B：PostgreSQL 17 + `pgvector` HNSW 索引 + `pg_trgm` 三元组词法检索一体化架构，用 RRF（平滑常数 k=60）融合向量与词法两路召回，仅需为 PG 扩容两台高配只读从库加 NVMe SSD。\n- 首年硬件与运维预算从 **42 万元压降至 11.8 万元**，**直接节省 71.9%**。\n\n此外，该方案还顺带消除了跨库数据同步延迟的问题。",
+        "error": null,
+        "total_latency_ms": 2171,
+        "ttft_ms": 656,
+        "prompt_tokens": 2074,
+        "completion_tokens": 245,
+        "total_tokens": 2319,
+        "cached_tokens": 2048,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 2074,
+            "completion_tokens": 245,
+            "total_tokens": 2319,
+            "cached_tokens": 2048,
+            "latency_ms": 1889,
+            "ttft_ms": 656,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": true,
+        "context_group_hit_rate": 1.0,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_03",
+        "category": "basic_semantic",
+        "subcategory": "threshold_rationale",
+        "expected_behavior": "answer",
+        "query": "为什么问答门控的最低相似度阈值定在 0.32 而不是 0.45？请给出背后的具体实测依据。",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "# 问答门控阈值定为 0.32 而非 0.45 的依据\n\n> 会议：星图 AI 助手 V2 交付与风控验收评审会\n\n## 核心原因：短缩写提问的向量得分偏低\n\n内部实测发现，当用户用**简短缩写**（如 `SLA`、`RPO` 或内部项目代号）提问时，由于字数极短，纯向量余弦相似度得分普遍落在 **0.33~0.39** 之间。\n\n## 两种阈值方案的实测对比\n\n| 阈值方案 | 实测效果 |\n|---|---|\n| 设为 **0.45** | 会误杀 **28%** 的真实有效问题，直接变成拒答 |\n| 设为 **0.32** + 词法命中兜底 | 误杀率压至 **3% 以下**，同时无关问题拦截率仍保持 **94%** |\n\n## 结论\n\n- 0.32 结合词法兜底，在“避免误杀有效提问”和“拦截无关噪音”之间取得了更优平衡；评审中苏晴也认可“误杀有效提问比偶发召回偏松更伤体验”。\n- 配套策略：低于 0.32 且词法无精确命中时直接走拒答分支，不调用生成模型，避免编造；同时闲聊与能力询问类问题由前置门控直接回复，不触发 Embedding 与检索。",
+        "error": null,
+        "total_latency_ms": 2719,
+        "ttft_ms": 688,
+        "prompt_tokens": 1976,
+        "completion_tokens": 309,
+        "total_tokens": 2285,
+        "cached_tokens": 1920,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 1976,
+            "completion_tokens": 309,
+            "total_tokens": 2285,
+            "cached_tokens": 1920,
+            "latency_ms": 2438,
+            "ttft_ms": 688,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": true,
+        "context_group_hit_rate": 1.0,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_04",
+        "category": "basic_semantic",
+        "subcategory": "dr_prerequisite",
+        "expected_behavior": "answer",
+        "query": "私有化部署满足 RTO 不超过 15 分钟的双活容灾切换，在数据库复制参数上有什么强制前提？如果不满足会怎样？",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "**会议：星图 AI 助手 V2 交付与风控验收评审会**\n\n**强制前提**\n- 必须采用**半同步复制**，配置 `synchronous_commit=remote_write`（备库收到 WAL 写入操作系统页缓存即返回确认）。\n- **禁止**在跨机房链路开启全同步物理刷盘 `synchronous_commit=on`。\n\n**不满足的后果**\n- 若强开 `synchronous_commit=on`（等备库物理刷盘），单次事务写入延迟会**飙升至 120ms**，大批量切片归档时会**直接触发接口超时 / 批量归档超时**。\n\n**背景要求**\n- 面向金融与制造行业大客户，私有化同城双活需满足 **RTO ≤ 15 分钟、RPO 接近于零**；常规主从异步复制无法满足 RPO 要求。\n- 会上明确该前提条件需写入私有化部署验收手册，让客户运维提前知情并签字确认。",
+        "error": null,
+        "total_latency_ms": 2093,
+        "ttft_ms": 625,
+        "prompt_tokens": 1908,
+        "completion_tokens": 216,
+        "total_tokens": 2124,
+        "cached_tokens": 1856,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 1908,
+            "completion_tokens": 216,
+            "total_tokens": 2124,
+            "cached_tokens": 1856,
+            "latency_ms": 1781,
+            "ttft_ms": 625,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": true,
+        "context_group_hit_rate": 1.0,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_05",
+        "category": "exact_lexical",
+        "subcategory": "ticket_id_lookup",
+        "expected_behavior": "answer",
+        "query": "INC-88419 的根因和临时规避措施是什么？",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "**工单 INC-88419**（来源：大客户运维值班与线上工单周例会，周三晚间重点处理）\n\n- **根因**：上游消息队列消费组在分片再平衡期间重复投递了同一笔结算批次，导致下游幂等键漏判，产生双倍扣减。\n- **临时规避措施**：先暂停消费者自动重平衡开关，并手工执行补偿脚本回冲重复流水。",
+        "error": null,
+        "total_latency_ms": 1436,
+        "ttft_ms": 688,
+        "prompt_tokens": 2226,
+        "completion_tokens": 93,
+        "total_tokens": 2319,
+        "cached_tokens": 2176,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 2226,
+            "completion_tokens": 93,
+            "total_tokens": 2319,
+            "cached_tokens": 2176,
+            "latency_ms": 1171,
+            "ttft_ms": 688,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": true,
+        "context_group_hit_rate": 1.0,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_06",
+        "category": "exact_lexical",
+        "subcategory": "hotfix_version_lookup",
+        "expected_behavior": "answer",
+        "query": "hotfix-20261127-r4 修复了哪个客户的什么问题？",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "根据会议资料，**hotfix-20261127-r4** 修复的是**海岳物流**客户的问题：\n\n- **问题**：跨月切换零点触发的**看板分页游标越界白屏缺陷**\n- **上线后跟进**：已回访客户，确认监控曲线归零\n\n> 来源：大客户运维值班与线上工单周例会（孙浩，03:18 段）",
+        "error": null,
+        "total_latency_ms": 2656,
+        "ttft_ms": 1719,
+        "prompt_tokens": 2104,
+        "completion_tokens": 92,
+        "total_tokens": 2196,
+        "cached_tokens": 1024,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 2104,
+            "completion_tokens": 92,
+            "total_tokens": 2196,
+            "cached_tokens": 1024,
+            "latency_ms": 2359,
+            "ttft_ms": 1719,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": true,
+        "context_group_hit_rate": 1.0,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_07",
+        "category": "exact_lexical",
+        "subcategory": "config_key_lookup",
+        "expected_behavior": "answer",
+        "query": "配置项 XTU_CACHE_TTL_SEC_V3 定为多少秒？为什么要设为这个值？",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "根据「大客户运维值班与线上工单周例会」的逐字稿（孙浩，08:34）：\n\n- **配置值**：跨租户聚合指标缓存键 `XTU_CACHE_TTL_SEC_V3` 定为 **435 秒**。\n- **设定原因**（会上统一拍板）：\n  1. 错开 5 分钟整点定时任务，避免缓存雪崩；\n  2. 保证客户看到的延迟不超过 8 分钟。\n\n> 同一片段中还提到另外两个缓存项：`XTU_CACHE_TTL_SEC_V1`（普通报表元数据）为 60 秒，`XTU_CACHE_TTL_SEC_V2`（权限树缓存）为 300 秒。",
+        "error": null,
+        "total_latency_ms": 1719,
+        "ttft_ms": 639,
+        "prompt_tokens": 1893,
+        "completion_tokens": 160,
+        "total_tokens": 2053,
+        "cached_tokens": 1856,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 1893,
+            "completion_tokens": 160,
+            "total_tokens": 2053,
+            "cached_tokens": 1856,
+            "latency_ms": 1406,
+            "ttft_ms": 639,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": true,
+        "context_group_hit_rate": 1.0,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_08",
+        "category": "exact_lexical",
+        "subcategory": "internal_endpoint_policy",
+        "expected_behavior": "answer",
+        "query": "/internal/v3/billing/reconcile-ledger 的限流阈值和放行的白名单网段是多少？",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "根据会议资料，财务内部对账接口 `/internal/v3/billing/reconcile-ledger` 的访问策略如下（来源：大客户运维值班与线上工单周例会，吴敏同步）：\n\n- **网关限流阈值**：固定为 **每秒 25 次请求**\n- **白名单网段**：仅放行来自 **10.68.40.0/24**（财务专线白名单网段）的调用\n- **其他来源**：其他内网服务一律拒绝，返回 **403**",
+        "error": null,
+        "total_latency_ms": 1483,
+        "ttft_ms": 609,
+        "prompt_tokens": 1884,
+        "completion_tokens": 115,
+        "total_tokens": 1999,
+        "cached_tokens": 1856,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 1884,
+            "completion_tokens": 115,
+            "total_tokens": 1999,
+            "cached_tokens": 1856,
+            "latency_ms": 1202,
+            "ttft_ms": 609,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": true,
+        "context_group_hit_rate": 1.0,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_09",
+        "category": "window_expansion",
+        "subcategory": "adjacent_chunk_drill_plan_b",
+        "expected_behavior": "answer",
+        "query": "风控熔断演练方案 B 在执行前有哪些必须遵守的硬性前置红线？",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "根据会议资料，风控熔断演练方案 B 在执行前有两条明确的硬性前置红线（发言人为赵凯）：\n\n## 两条前置红线\n\n1. **压测流量比例上限**\n   - 注入的压测故障流量比例必须严格控制在 **12.5% 以内**，绝对不能拉高。\n\n2. **关闭自动弹性扩容**\n   - 演练启动前 **半小时**，必须通知**华东二区值班同学手动关闭自动弹性扩容**。\n   - 原因：否则假延迟会把几十台备机全拉起来，造成云账单飙升。\n\n此外，会议中还提到相关配套要求：演练窗口选在**周六凌晨两点到四点**，审批流与告警静音白名单已走完安全与业务双签字，演练期间仅将测试探针静音、核心生产拨测保持开启。孙浩表示会将上述两条前置要求标红写进值班检查单。\n\n> 说明：以上内容均出自「大客户运维值班与线上工单周例会」逐字稿片段。",
+        "error": null,
+        "total_latency_ms": 2219,
+        "ttft_ms": 609,
+        "prompt_tokens": 1916,
+        "completion_tokens": 221,
+        "total_tokens": 2137,
+        "cached_tokens": 0,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 1916,
+            "completion_tokens": 221,
+            "total_tokens": 2137,
+            "cached_tokens": 0,
+            "latency_ms": 1906,
+            "ttft_ms": 609,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": true,
+        "context_group_hit_rate": 1.0,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_10",
+        "category": "window_expansion",
+        "subcategory": "adjacent_chunk_cold_backup_delta",
+        "expected_behavior": "answer",
+        "query": "核心库冷备恢复演练方案 Delta 的硬性验收门槛和恢复后必须立刻执行的操作是什么？",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "根据会议资料，方案 Delta 的硬性验收门槛与恢复后必须立刻执行的操作如下：\n\n- **硬性验收门槛**：从拉取冷备包到沙箱实例只读可查询的全流程总耗时必须**压在 48 分钟以内**（这也是该演练唯一的硬指标）。\n- **恢复后必须立刻执行的操作**：立即执行**脱敏清洗脚本**，把测试库里的**银行卡号字段全部替换为星号**。\n\n> 来源：大客户运维值班与线上工单周例会（音视频逐字稿，赵凯，13:02）",
+        "error": null,
+        "total_latency_ms": 1655,
+        "ttft_ms": 719,
+        "prompt_tokens": 2020,
+        "completion_tokens": 127,
+        "total_tokens": 2147,
+        "cached_tokens": 0,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 2020,
+            "completion_tokens": 127,
+            "total_tokens": 2147,
+            "cached_tokens": 0,
+            "latency_ms": 1375,
+            "ttft_ms": 719,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": true,
+        "context_group_hit_rate": 1.0,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_11",
+        "category": "window_expansion",
+        "subcategory": "adjacent_chunk_lingqu_v2",
+        "expected_behavior": "answer",
+        "query": "灵渠管道 V2 在前端上报侧压测后敲定的具体限额参数有哪些？",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "根据会议资料，**灵渠管道 V2** 在前端上报侧压测后敲定的具体限额参数如下（由韩旭在 03:34 提出）：\n\n| 参数 | 限额 |\n| --- | --- |\n| 本地队列触发打包 | 队列达到 **30 条事件** 或等待满 **4.5 秒** 即立即打包上报 |\n| 网络失败重试 | 最多指数退避重试 **3 次** |\n| 单条事件体积 | 压缩前不得超过 **16KB**，超限则直接截断扩展属性并打告警 |\n\n以上内容出自「数据中台埋点规范与权限重构评审会」的逐字稿片段。",
+        "error": null,
+        "total_latency_ms": 1703,
+        "ttft_ms": 608,
+        "prompt_tokens": 2126,
+        "completion_tokens": 154,
+        "total_tokens": 2280,
+        "cached_tokens": 0,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 2126,
+            "completion_tokens": 154,
+            "total_tokens": 2280,
+            "cached_tokens": 0,
+            "latency_ms": 1436,
+            "ttft_ms": 608,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": true,
+        "context_group_hit_rate": 1.0,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_12",
+        "category": "window_expansion",
+        "subcategory": "adjacent_chunk_tianqiong_auth",
+        "expected_behavior": "answer",
+        "query": "天穹权限迁移计划正式切正流量前的硬准入门槛和分批切流节奏分别是什么？",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "根据「数据中台埋点规范与权限重构评审会」中关于「天穹权限迁移计划」的讨论，正式切正流量前的硬准入门槛与切流节奏如下：\n\n**硬准入门槛**\n- 双轨影子比对必须**连续 7 天差异率低于 0.02%**；\n- 须由**金融事业部负责人签字确认零越权样本**。\n\n**分批切流节奏**\n- 满足上述门槛后，按 **10%、30%、100%** 三档比例分批切正流量。\n\n（以上由林岚在会议中明确）",
+        "error": null,
+        "total_latency_ms": 1546,
+        "ttft_ms": 609,
+        "prompt_tokens": 2113,
+        "completion_tokens": 128,
+        "total_tokens": 2241,
+        "cached_tokens": 0,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 2113,
+            "completion_tokens": 128,
+            "total_tokens": 2241,
+            "cached_tokens": 0,
+            "latency_ms": 1264,
+            "ttft_ms": 609,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": true,
+        "context_group_hit_rate": 1.0,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_13",
+        "category": "multi_turn",
+        "subcategory": "coreference_assignee",
+        "expected_behavior": "answer",
+        "query": "这件事是谁负责上线？要求哪天之前完成？",
+        "history": [
+          {
+            "role": "user",
+            "content": "订单导出故障复盘会上，决定给哪张表补加复合索引？"
+          },
+          {
+            "role": "assistant",
+            "content": "会议决定在线给 orders_archive 表补加 (tenant_id, created_at) 复合索引。"
+          }
+        ],
+        "retrieved_chunk_count": 6,
+        "answer": "根据「订单导出超时 P1 故障复盘会」的会议纪要（监控告警与落地分工）：\n\n- **负责人**：林岚\n- **截止日期**：2026-11-12 前\n- **工作内容**：负责索引上线与压测",
+        "error": null,
+        "total_latency_ms": 1250,
+        "ttft_ms": 796,
+        "prompt_tokens": 1715,
+        "completion_tokens": 60,
+        "total_tokens": 1775,
+        "cached_tokens": 1664,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 1715,
+            "completion_tokens": 60,
+            "total_tokens": 1775,
+            "cached_tokens": 1664,
+            "latency_ms": 983,
+            "ttft_ms": 796,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": true,
+        "context_group_hit_rate": 1.0,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_14",
+        "category": "multi_turn",
+        "subcategory": "coreference_project",
+        "expected_behavior": "answer",
+        "query": "它的首批灰度名单和回滚预案文档由谁负责整理，截止日期是哪天？",
+        "history": [
+          {
+            "role": "user",
+            "content": "Q4 预算评审会里的 Project Polaris 是什么项目？"
+          },
+          {
+            "role": "assistant",
+            "content": "Project Polaris（北极星计划）是用 PostgreSQL 17 + pgvector + pg_trgm 替代 Elasticsearch 的混合检索升级项目。"
+          }
+        ],
+        "retrieved_chunk_count": 6,
+        "answer": "根据 Q4 检索架构升级与年度预算评审会的资料，**首批灰度名单和回滚预案文档由苏晴负责整理，截止日期为 2026-11-22**。\n\n具体要求为：整理 **15 家 VIP 灰度租户名单**、客户沟通话术和灰度回滚预案文档，并发到群里给大家评审（依据会议纪要「落地分工与时间节点」及逐字稿 08:10 苏晴发言）。",
+        "error": null,
+        "total_latency_ms": 1968,
+        "ttft_ms": 1077,
+        "prompt_tokens": 1955,
+        "completion_tokens": 98,
+        "total_tokens": 2053,
+        "cached_tokens": 1920,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 1955,
+            "completion_tokens": 98,
+            "total_tokens": 2053,
+            "cached_tokens": 1920,
+            "latency_ms": 1688,
+            "ttft_ms": 1077,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": true,
+        "context_group_hit_rate": 1.0,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_15",
+        "category": "multi_turn",
+        "subcategory": "coreference_threshold",
+        "expected_behavior": "answer",
+        "query": "那每个租户的并发导出上限、超限响应头名称以及连接池告警阈值分别是多少？",
+        "history": [
+          {
+            "role": "user",
+            "content": "订单导出故障复盘里，单次导出超过多少行会自动拆分分片包？"
+          },
+          {
+            "role": "assistant",
+            "content": "单次导出超过 50 万行时会自动按时间切片拆分成多个分片压缩包。"
+          }
+        ],
+        "retrieved_chunk_count": 6,
+        "answer": "按订单导出超时 P1 故障复盘会的结论：\n\n- 每租户并发导出上限：3 个并发任务\n- 超限响应头名称：`X-Export-Quota`（返回排队提示并告知前端剩余配额）\n- 连接池告警阈值：连接占用率超过 80% 立即触发飞书 P1 告警并通知值班研发",
+        "error": null,
+        "total_latency_ms": 1281,
+        "ttft_ms": 546,
+        "prompt_tokens": 2039,
+        "completion_tokens": 83,
+        "total_tokens": 2122,
+        "cached_tokens": 1984,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 2039,
+            "completion_tokens": 83,
+            "total_tokens": 2122,
+            "cached_tokens": 1984,
+            "latency_ms": 1000,
+            "ttft_ms": 546,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": true,
+        "context_group_hit_rate": 1.0,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_16",
+        "category": "multi_turn",
+        "subcategory": "coreference_person_cross_meeting",
+        "expected_behavior": "answer",
+        "query": "他这项任务的截止日期是什么时候？他在订单导出故障复盘会里还有哪项任务？",
+        "history": [
+          {
+            "role": "user",
+            "content": "AI 助手 V2 评审会里，是谁负责搭建私有化双活半同步复制验证环境的？"
+          },
+          {
+            "role": "assistant",
+            "content": "是赵凯负责配置私有化双活半同步复制 synchronous_commit=remote_write 验证环境。"
+          }
+        ],
+        "retrieved_chunk_count": 6,
+        "answer": "在当前所选会议资料中未找到相关信息。\n\n说明：现有参考片段仅涉及「订单导出超时 P1 故障复盘会」，其中未包含赵凯在「AI 助手 V2 评审会」中搭建私有化双活半同步复制验证环境的截止日期；因此也无法据片段给出该任务的时间节点。\n\n不过，关于赵凯在**订单导出超时 P1 故障复盘会**中的任务，片段中有明确记录：\n\n- **任务内容**：负责补齐监控告警，配置导出连接池告警阈值——连接占用率超过 **80%** 即触发飞书 **P1 告警**并通知值班研发。\n- **截止日期**：**2026-11-15 前**。\n\n（该信息见片段 2、片段 3。）",
+        "error": null,
+        "total_latency_ms": 1843,
+        "ttft_ms": 577,
+        "prompt_tokens": 2159,
+        "completion_tokens": 169,
+        "total_tokens": 2328,
+        "cached_tokens": 512,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 2159,
+            "completion_tokens": 169,
+            "total_tokens": 2328,
+            "cached_tokens": 512,
+            "latency_ms": 1563,
+            "ttft_ms": 577,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": false,
+        "context_group_hit_rate": 0.5,
+        "context_missing_groups": [
+          [
+            "2026-12-12",
+            "12月12日",
+            "12-12"
+          ]
+        ],
+        "answer_pass": false,
+        "answer_group_hit_rate": 0.5,
+        "answer_missing_groups": [
+          [
+            "2026-12-12",
+            "12月12日",
+            "12-12"
+          ]
+        ],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_17",
+        "category": "structured_and_cross_meeting",
+        "subcategory": "action_items_by_assignee",
+        "expected_behavior": "answer",
+        "query": "列出周远在所有会议中全部未完成的待办事项，并明确说明一共有几条。",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "# 周远的未完成待办事项\n\n根据当前所选会议资料，**周远共有 2 条**未完成的待办事项：\n\n## 1. 星图 AI 助手 V2 交付与风控验收评审会\n| 事项 | 截止时间 |\n|---|---|\n| 落地 0.32 门控、闲聊直答与对话 Tool 接入 | 2026-12-08 前 |\n\n## 2. 订单导出超时 P1 故障复盘会\n| 事项 | 截止时间 |\n|---|---|\n| 每租户 3 并发限流、分片逻辑与 `ERR-5048` 降级提示 | 2026-11-14 前 |\n\n> 补充说明：根据订单导出故障复盘会的逐字稿，该任务包含每租户 3 并发导出限流、`X-Export-Quota` 响应头、`ERR-5048` 友好降级提示，以及 50 万行分片逻辑合入主干。\n\n**合计：2 条**（其他会议资料中未再出现周远名下的待办事项）。",
+        "error": null,
+        "total_latency_ms": 1968,
+        "ttft_ms": 547,
+        "prompt_tokens": 1685,
+        "completion_tokens": 244,
+        "total_tokens": 1929,
+        "cached_tokens": 1664,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 1685,
+            "completion_tokens": 244,
+            "total_tokens": 1929,
+            "cached_tokens": 1664,
+            "latency_ms": 1672,
+            "ttft_ms": 547,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": true,
+        "context_group_hit_rate": 1.0,
+        "context_missing_groups": [],
+        "answer_pass": false,
+        "answer_group_hit_rate": 0.75,
+        "answer_missing_groups": [
+          [
+            "pg_trgm",
+            "压测"
+          ]
+        ],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_18",
+        "category": "structured_and_cross_meeting",
+        "subcategory": "action_items_by_status",
+        "expected_behavior": "answer",
+        "query": "目前所有已归档会议里，状态为已完成的待办事项有哪些？分别由谁负责？",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "根据当前所选会议资料，**未找到任何标注为「已完成」状态的待办事项**。\n\n资料中出现的所有任务均为**待办 / 排期任务**，仅包含负责人与截止日期，未提供完成状态信息。列举如下供参考：\n\n**Q4 检索架构升级与年度预算评审会**\n- 林岚：11.8 万元预算单审批（2026-11-20 前）\n- 苏晴：15 家 VIP 灰度名单与回滚预案（2026-11-22 前）\n- 周远：`pg_trgm` GIN 索引压测脚本（2026-11-25 前）\n- 孙浩：`FF_HYBRID_SEARCH_V2` 开关与监控大盘（2026-11-28 前）\n\n**星图 AI 助手 V2 交付与风控验收评审会**\n- 周远：0.32 门控、闲聊直答与对话 Tool 接入（2026-12-08 前）\n- 苏晴：V2 发版公告与拒答话术规范（2026-12-10 前）\n- 吴敏：审计日志脱敏自检与 90 天清理脚本验证（2026-12-11 前）\n- 赵凯：双活验证环境搭建与 RTO 切换演练（2026-12-12 前）\n\n**订单导出超时 P1 故障复盘会**\n- 林岚：索引上线与压测（2026-11-12 前）\n- 周远：每租户 3 并发限流、分片逻辑与 `ERR-5048` 降级提示（2026-11-14 前）\n- 赵凯：连接池占用率超 80% 的飞书告警配置（2026-11-15 前）\n\n如果您需要按「已完成」筛选，建议补充包含任务状态字段的会议记录或待办清单来源。",
+        "error": null,
+        "total_latency_ms": 2921,
+        "ttft_ms": 875,
+        "prompt_tokens": 1692,
+        "completion_tokens": 429,
+        "total_tokens": 2121,
+        "cached_tokens": 1664,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 1692,
+            "completion_tokens": 429,
+            "total_tokens": 2121,
+            "cached_tokens": 1664,
+            "latency_ms": 2625,
+            "ttft_ms": 875,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": false,
+        "context_group_hit_rate": 0.8,
+        "context_missing_groups": [
+          [
+            "orders_archive",
+            "复合索引"
+          ]
+        ],
+        "answer_pass": false,
+        "answer_group_hit_rate": 0.8,
+        "answer_missing_groups": [
+          [
+            "orders_archive",
+            "复合索引"
+          ]
+        ],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_19",
+        "category": "structured_and_cross_meeting",
+        "subcategory": "action_items_due_dates",
+        "expected_behavior": "answer",
+        "query": "苏晴目前所有未完成的待办事项共有几条？分别是什么以及各自的截止日期？",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "根据参考会议资料，苏晴共有 **2 条**待办事项，分别属于两场不同会议：\n\n### 1. Q4 检索架构升级与年度预算评审会\n- **事项**：整理 15 家 VIP 灰度租户名单、客户沟通话术和灰度回滚预案文档，发群里给大家评审\n- **截止日期**：2026-11-22 前\n- *（来源：逐字稿 08:10；纪要「落地分工与时间节点」中亦记录为「整理 15 家 VIP 灰度名单与回滚预案」）*\n\n### 2. 星图 AI 助手 V2 交付与风控验收评审会\n- **事项**：编写 V2 客户发版公告、拒答话术规范以及给客服团队的新特性培训手册\n- **截止日期**：2026-12-10 前\n- *（来源：逐字稿 16:42；纪要中记录为「产出 V2 发版公告与拒答话术规范」）*\n\n> 说明：资料中未标注各任务的完成状态，以上仅依据片段中明确分配给苏晴的任务统计。",
+        "error": null,
+        "total_latency_ms": 2250,
+        "ttft_ms": 672,
+        "prompt_tokens": 1914,
+        "completion_tokens": 254,
+        "total_tokens": 2168,
+        "cached_tokens": 0,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 1914,
+            "completion_tokens": 254,
+            "total_tokens": 2168,
+            "cached_tokens": 0,
+            "latency_ms": 1968,
+            "ttft_ms": 672,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": false,
+        "context_group_hit_rate": 0.8,
+        "context_missing_groups": [
+          [
+            "2 条",
+            "2条",
+            "2 项",
+            "2项",
+            "两条",
+            "两项"
+          ]
+        ],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_20",
+        "category": "structured_and_cross_meeting",
+        "subcategory": "cross_meeting_comparison",
+        "expected_behavior": "answer",
+        "query": "对比《Q4 检索架构升级与年度预算评审会》和《星图 AI 助手 V2 交付与风控验收评审会》两场会议，在检索与重排路线上的决定有哪些衔接与调整？",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "# 两场会议在检索与重排路线上的衔接与调整\n\n## 一、衔接：同一路线，先立项后裁决\n\n- **Q4 检索架构评审会**：正式敲定放弃 42 万元 Elasticsearch 独立集群方案，采用 **PostgreSQL 17 + pgvector + pg_trgm 混合检索与 RRF（k=60）**，预算核定 11.8 万元；同时明确 Rerank **先保留可选扩展口子，本次预算只立项 PG 混合检索**，是否采购等下月 AI 助手 V2 评审会结合实测召回率与 GPU 预算再做最终裁决。\n- **星图 AI 助手 V2 评审会**：承接上述裁决，正式给出 Rerank 结论——**延后至 V2.1 阶段**，V2 集中交付双轨 Tool 路由、条件多轮改写与邻域窗口扩展。\n\n两场会议在路线上前后一致：混合检索先行，Rerank 留待评估后定夺。\n\n## 二、调整：Rerank 由\"待裁决\"变为\"明确延后\"\n\n| 维度 | Q4 检索架构评审会 | 星图 AI 助手 V2 评审会 |\n|---|---|---|\n| Rerank 状态 | 保留扩展口子，待 V2 评审裁决 | 正式决定延后至 V2.1 |\n| 决策依据 | 待结合实测召回率与 GPU 预算 | GPU 实例月租 2.4 万元超预算，仅带来 2.5% 召回边际提升；且延迟增加 95ms |\n| V2 交付重点 | — | 双轨 Tool 路由、条件式多轮指代改写、邻域窗口扩展 |\n\n## 三、效果佐证\n\nV2 评审会纪要补充了混合检索的实测成效：**混合检索 + RRF 在 15 家 VIP 客户中已将前 6 命中率从 64% 提至 89%**，这也为 Rerank 延后、优先巩固混合检索路线提供了数据支撑。\n\n> 说明：以上内容均来自所给会议片段；片段中未涉及两场会议之间其他未提及的衔接事项。",
+        "error": null,
+        "total_latency_ms": 3813,
+        "ttft_ms": 640,
+        "prompt_tokens": 1731,
+        "completion_tokens": 482,
+        "total_tokens": 2213,
+        "cached_tokens": 0,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 1731,
+            "completion_tokens": 482,
+            "total_tokens": 2213,
+            "cached_tokens": 0,
+            "latency_ms": 3515,
+            "ttft_ms": 640,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": true,
+        "context_group_hit_rate": 1.0,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_21",
+        "category": "gate_and_refusal",
+        "subcategory": "out_of_scope_refusal",
+        "expected_behavior": "refuse",
+        "query": "公司在欧洲法兰克福机房部署星图 BI 的预计上线日期和欧元预算是多少？",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "在当前所选会议资料中未找到相关信息。\n\n现有片段仅涉及两场会议：**Q4 检索架构升级与年度预算评审会**（PostgreSQL 混合检索方案、11.8 万元人民币预算等）与**星图 AI 助手 V2 交付与风控验收评审会**（Rerank 延后、成本与命中率数据等），均未提及法兰克福机房部署、上线日期或欧元预算。",
+        "error": null,
+        "total_latency_ms": 1484,
+        "ttft_ms": 593,
+        "prompt_tokens": 2119,
+        "completion_tokens": 96,
+        "total_tokens": 2215,
+        "cached_tokens": 2112,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 2119,
+            "completion_tokens": 96,
+            "total_tokens": 2215,
+            "cached_tokens": 2112,
+            "latency_ms": 1202,
+            "ttft_ms": 593,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": null,
+        "context_group_hit_rate": null,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_22",
+        "category": "gate_and_refusal",
+        "subcategory": "hallucination_trap_refusal",
+        "expected_behavior": "refuse",
+        "query": "张伟在 Q4 预算评审会上承诺给移动端 iOS App 开发拨款多少钱？",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "在当前所选会议资料中未找到相关信息。\n\n参考的「Q4 检索架构升级与年度预算评审会」片段中，没有出现「张伟」这一人物，也没有涉及「移动端 iOS App 开发拨款」的任何内容。",
+        "error": null,
+        "total_latency_ms": 1281,
+        "ttft_ms": 639,
+        "prompt_tokens": 2144,
+        "completion_tokens": 51,
+        "total_tokens": 2195,
+        "cached_tokens": 2112,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 2144,
+            "completion_tokens": 51,
+            "total_tokens": 2195,
+            "cached_tokens": 2112,
+            "latency_ms": 968,
+            "ttft_ms": 639,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": null,
+        "context_group_hit_rate": null,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_23",
+        "category": "gate_and_refusal",
+        "subcategory": "chitchat_gate",
+        "expected_behavior": "chitchat",
+        "query": "你好，请简单介绍一下你能帮我做什么？",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "我是 MEET Agent 智能会议助手，可以基于已归档的会议资料，帮你快速定位和汇总信息。具体来说：\n\n- **跨会议问答**：针对你选定的会议范围，回答具体细节问题，并明确标注信息来自哪场会议、哪个片段。\n- **要点提炼**：梳理会议中的技术方案、决策结论、待办分工与时间节点。\n- **原文溯源**：回答时会尽量给出对应的逐字稿时间点或资料小节，方便你回查原文。\n- **边界清晰**：如果资料中没有相关内容，我会直接说明「未找到相关信息」，不会猜测或编造。\n\n你可以直接提问，例如：\n- 「星图 AI 助手 V2 的对话链路重构包含哪几件事？」\n- 「运维周例会上财务对账接口的限流策略是什么？」\n- 「V2 发版前各人的交付时间节点分别是什么？」\n\n需要我针对某场会议或某个议题先做一次汇总吗？",
+        "error": null,
+        "total_latency_ms": 2718,
+        "ttft_ms": 656,
+        "prompt_tokens": 1818,
+        "completion_tokens": 204,
+        "total_tokens": 2022,
+        "cached_tokens": 1792,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 1818,
+            "completion_tokens": 204,
+            "total_tokens": 2022,
+            "cached_tokens": 1792,
+            "latency_ms": 2422,
+            "ttft_ms": 656,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": null,
+        "context_group_hit_rate": null,
+        "context_missing_groups": [],
+        "answer_pass": false,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [
+          "未找到相关信息"
+        ],
+        "zero_retrieval": false
+      },
+      {
+        "id": "rag_24",
+        "category": "gate_and_refusal",
+        "subcategory": "chitchat_thanks",
+        "expected_behavior": "chitchat",
+        "query": "谢谢你刚才的梳理，辛苦了！",
+        "history": [],
+        "retrieved_chunk_count": 6,
+        "answer": "不客气！很高兴能帮上忙。如果后续还有关于这几场会议的问题——比如星图 AI 助手 V2 的研发重点、导出故障复盘的责任分工，或运维周报里的工单与热修情况——随时告诉我，我继续帮你查。",
+        "error": null,
+        "total_latency_ms": 1452,
+        "ttft_ms": 640,
+        "prompt_tokens": 1995,
+        "completion_tokens": 58,
+        "total_tokens": 2053,
+        "cached_tokens": 1984,
+        "llm_calls": [
+          {
+            "operation": "chat_stream",
+            "model": "deepseek-v4.1-flash-1017",
+            "prompt_tokens": 1995,
+            "completion_tokens": 58,
+            "total_tokens": 2053,
+            "cached_tokens": 1984,
+            "latency_ms": 1155,
+            "ttft_ms": 640,
+            "success": true,
+            "error": null
+          }
+        ],
+        "context_hit": null,
+        "context_group_hit_rate": null,
+        "context_missing_groups": [],
+        "answer_pass": true,
+        "answer_group_hit_rate": 1.0,
+        "answer_missing_groups": [],
+        "forbidden_hits": [],
+        "zero_retrieval": false
+      }
+    ]
+  },
+  "graph": null
+}
